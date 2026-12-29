@@ -19,6 +19,7 @@ from .model import Net, act, influences
 from .observe import encode
 from .ppo import PPOConfig, ScoreMemory, Step, update
 
+MEMORY_EVERY = 10  # updates between saves of the play memory; it is also saved on exit
 EVAL_RNG = 20_000  # evaluation seeds come from here and are never trained on
 
 
@@ -55,6 +56,7 @@ class Trainer:
         self.evals = {random_seed(r) for r in [random.Random(EVAL_RNG)] for _ in range(1000)}
         self.recent: deque[Episode] = deque(maxlen=100)
         self.memory = ScoreMemory()
+        self.unlearned: list[Step] = []  # played since the last update
         self.updates = self.decisions = self.episodes = self.wins = 0
         self.best = -1.0
         run.mkdir(parents=True, exist_ok=True)
@@ -63,7 +65,9 @@ class Trainer:
             self.net, saved = load_net(latest, device)
             for k in ("updates", "decisions", "episodes", "wins", "best"):
                 setattr(self, k, saved[k])
-            print(f"Resuming {run} at {self.decisions:,} decisions, {self.episodes:,} runs")
+            self.memory.load(run / "memory.npz")
+            print(f"Resuming {run} at {self.decisions:,} decisions, {self.episodes:,} runs, "
+                  f"{len(self.memory.plays):,} remembered plays")
         else:
             self.net, saved = Net().to(device).eval(), None
         self.opt = torch.optim.Adam(self.net.parameters(), lr=cfg.lr, eps=1e-5)
@@ -86,7 +90,7 @@ class Trainer:
             self.game = GameLog(self.run, self.env, "train", self.decisions)
 
     def collect(self) -> tuple[list[Step], float]:
-        steps: list[Step] = []
+        steps = self.unlearned = []
         while len(steps) < self.rollout:
             obs = encode(self.env.state, self.env.actions)
             t, state, actions = act(self.net, obs, self.device), self.env.state, self.env.actions
@@ -129,6 +133,7 @@ class Trainer:
                 t = time.time()
                 stats = update(self.net, self.opt, steps, last_value, self.cfg, self.device)
                 self.memory.add(steps)
+                self.unlearned = []
                 stats["replay_loss"] = self.memory.train(self.net, self.opt, self.cfg, self.device)
                 self.updates += 1
                 self.decisions += len(steps)
@@ -137,6 +142,8 @@ class Trainer:
             print("\nStopping.")
         finally:
             self.save("latest.pt")
+            self.memory.add(self.unlearned)  # too few to update on, but the scores are still facts
+            self.memory.save(self.run / "memory.npz")
             print(f"Saved {self.run / 'latest.pt'}")
 
     def report(self, steps: list[Step], stats: dict, play_time: float, learn_time: float) -> None:
@@ -157,6 +164,8 @@ class Trainer:
             self.best = mean["blinds"]
             self.save("best.pt")
         self.save("latest.pt")
+        if self.updates % MEMORY_EVERY == 0:
+            self.memory.save(self.run / "memory.npz")
 
 
 def evaluate(env: BalatroEnv, net: Net | None, device: str, runs: int, greedy: bool = True,

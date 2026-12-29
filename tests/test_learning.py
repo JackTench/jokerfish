@@ -1,4 +1,5 @@
 import random
+import types
 
 import numpy as np
 import torch
@@ -7,8 +8,10 @@ from helpers import area, raw_card, raw_state
 from jokerfish.actions import TargetRules, legal_actions
 from jokerfish.model import Net, act, collate, segment_log_softmax
 from jokerfish.observe import encode
-from jokerfish.ppo import PPOConfig, Step, advantages, update
+from jokerfish.ppo import PPOConfig, ScoreMemory, Step, advantages, update
+from jokerfish.env import Episode
 from jokerfish.state import visible_state
+from jokerfish.train import Trainer
 
 
 def observe(raw):
@@ -81,3 +84,37 @@ def test_learns_to_pick_pairs():
         update(net, opt, steps, 0.0, PPOConfig(lr=1e-3, minibatch=64), "cpu")
     # Random play manages about 2%, and only half of these hands hold a pair at all.
     assert rate(400) > 0.06
+
+
+def test_play_memory_survives_a_restart(tmp_path):
+    shop, _ = observe(raw_state("SHOP"))
+    first, _ = observe(raw_state())
+    second, _ = observe(raw_state(hand=area([raw_card("S_2"), raw_card("S_3")])))
+    before, after = ScoreMemory(), ScoreMemory()
+    before.add([Step(first, 7, 0, 0, score=60), Step(shop, 0, 0, 0), Step(second, 1, 0, 0, score=8)])
+    path = tmp_path / "memory.npz"
+    assert not after.load(path)
+    before.save(path)
+    assert after.load(path)
+    assert len(after.plays) == 2
+    for (a, x), (b, y) in zip(before.plays, after.plays):
+        assert x == y
+        for k in ScoreMemory.ARRAYS:
+            assert np.array_equal(getattr(a, k), getattr(b, k)) and getattr(a, k).dtype == getattr(b, k).dtype
+
+
+def test_ctrl_c_keeps_plays_made_since_the_last_update(tmp_path):
+    state = visible_state(raw_state(round={"hands_left": 1, "discards_left": 0}))
+    env = types.SimpleNamespace(state=state, actions=legal_actions(state, TargetRules()),
+                                last_score=16.0, episode=Episode("X"), reset=lambda seed: None)
+    turns = iter([(0.0, False)] * 3)
+
+    def step(action):
+        for result in turns:
+            return result
+        raise KeyboardInterrupt
+
+    env.step = step
+    Trainer(tmp_path, env, PPOConfig(), "cpu", log_games=False).train()
+    resumed = Trainer(tmp_path, env, PPOConfig(), "cpu", log_games=False)
+    assert len(resumed.memory.plays) == 3

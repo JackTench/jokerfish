@@ -1,7 +1,9 @@
 """Proximal Policy Optimisation: nudge the policy towards what went better than expected."""
 
+import os
 from collections import deque
 from dataclasses import dataclass
+from pathlib import Path
 
 import numpy as np
 import torch
@@ -9,7 +11,7 @@ import torch.nn.functional as F
 
 from .actions import VERBS
 from .model import Net, collate, segment_entropy
-from .observe import Observation
+from .observe import FEATURES, VOCAB, Observation
 
 PLAY = VERBS.index("play")
 
@@ -54,6 +56,8 @@ class ScoreMemory:
     scoring works from far fewer games.
     """
 
+    ARRAYS = ("words", "offsets", "numbers", "verbs", "subjects", "targets")
+
     def __init__(self, size: int = 20_000):
         self.plays: deque[tuple[Observation, float]] = deque(maxlen=size)
 
@@ -64,6 +68,35 @@ class ScoreMemory:
                 only = Observation(o.words, o.offsets, o.numbers,
                                    o.verbs[i].copy(), o.subjects[i].copy(), o.targets[i].copy())
                 self.plays.append((only, score_target(s.score)))
+
+    def save(self, path: Path) -> None:
+        if not self.plays:
+            return
+        obs = [o for o, _ in self.plays]
+        tmp = path.with_name(f".{path.name}.tmp")
+        with open(tmp, "wb") as f:
+            np.savez_compressed(
+                f, layout=[FEATURES, VOCAB, len(VERBS)],
+                scores=np.array([t for _, t in self.plays], np.float64),
+                n_words=[len(o.words) for o in obs], n_entities=[len(o.offsets) for o in obs],
+                **{k: np.concatenate([getattr(o, k) for o in obs]) for k in self.ARRAYS},
+            )
+        os.replace(tmp, path)
+
+    def load(self, path: Path) -> bool:
+        """Returns False if there is nothing usable, e.g. the encoding has changed since."""
+        if not path.exists():
+            return False
+        with np.load(path) as f:
+            if f["layout"].tolist() != [FEATURES, VOCAB, len(VERBS)]:
+                return False
+            words, entities = np.cumsum(f["n_words"])[:-1], np.cumsum(f["n_entities"])[:-1]
+            rows = np.arange(1, len(f["scores"]))
+            cuts = dict(zip(self.ARRAYS, (words, entities, entities, rows, rows, rows)))
+            # copies, so that dropping an old play really frees it
+            parts = [[x.copy() for x in np.split(f[k], cuts[k])] for k in self.ARRAYS]
+            self.plays.extend(zip((Observation(*p) for p in zip(*parts)), f["scores"].tolist()))
+        return True
 
     def train(self, net: Net, opt, cfg: PPOConfig, device) -> float:
         if len(self.plays) < cfg.minibatch:

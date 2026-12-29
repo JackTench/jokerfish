@@ -28,7 +28,8 @@ The default is Ghost Deck on White Stake. `--deck`, `--stake`, `--port` and `--r
 go before the command: `uv run jokerfish --deck RED --run runs/red train`.
 
 Models and logs go in `runs/<name>/`: `latest.pt` after every update, `best.pt` for the
-best average over 100 runs, `win-<seed>.pt` for each win, and `log.jsonl`. If Balatro
+best average over 100 runs, `win-<seed>.pt` for each win, `memory.npz` for the plays it
+still practises scoring on, and `log.jsonl`. If Balatro
 closes, training waits for it to come back.
 
 ## Game logs
