@@ -9,7 +9,7 @@ is no table anywhere of what each joker does.
 import math
 import re
 import zlib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 
@@ -46,6 +46,19 @@ class Observation:
     verbs: np.ndarray      # (actions,)
     subjects: np.ndarray   # (actions,) entity acted on; 0 is the global entity
     targets: np.ndarray    # (actions, MAX_SELECT) selected entities, -1 for none
+    names: list[str] = field(default_factory=list)  # for game logs; '' if not worth naming
+
+
+def card_name(card: dict) -> str:
+    """Short and readable: H_A for the ace of hearts, otherwise the card's title."""
+    if card["hidden"]:
+        return "face-down card"
+    extras = [str(v) for k, v in sorted(card["modifier"].items()) if k in ("edition", "seal")]
+    if card["rank"]:
+        extras += [str(card["modifier"]["enhancement"])] if "enhancement" in card["modifier"] else []
+        extras += ["debuffed"] if card["debuff"] else []
+    title = card["key"] if card["rank"] else card["label"]
+    return f"{title} ({', '.join(extras)})" if extras else title
 
 
 def _text(prefix: str, text: str) -> list[str]:
@@ -90,13 +103,15 @@ def encode(s: dict, actions: list[Action]) -> Observation:
             hand_size=s["hand"]["limit"] / 8, round=s["round_num"] / 24,
         ),
     )]
-    start = {}
+    names, start = [""], {}
     for zone in ("hand", "jokers", "consumables", "shop", "vouchers", "packs", "pack", "cards"):
         start[zone] = len(entities)
         for i, card in enumerate(s[zone]["cards"]):
             # the deck is a pile, not a row: position there would mean nothing
             entities.append(_card_entity(zone, 0 if zone == "cards" else i, card))
+            names.append("" if zone == "cards" else f"{zone}: {card_name(card)}")
     for name, h in sorted(s["hands"].items()):
+        names.append(f"hand level: {name}")
         entities.append((
             ["zone:poker_hand", f"hand:{name}", *_text("", name)],
             _row(level=h.get("level", 1) / 10, chips=squash(h.get("chips")), mult=squash(h.get("mult")),
@@ -104,6 +119,7 @@ def encode(s: dict, actions: list[Action]) -> Observation:
         ))
     for name in ("small", "big", "boss"):
         b = s["blinds"].get(name) or {}
+        names.append(f"blind: {b.get('name') or name}")
         effect, tag = b.get("effect", ""), b.get("tag_effect", "")
         entities.append((
             ["zone:blind", f"blind:{name}", f"status:{b.get('status')}", f"name:{b.get('name')}",
@@ -111,6 +127,7 @@ def encode(s: dict, actions: list[Action]) -> Observation:
             _row(0.0, f"{effect} {tag}", score=squash(b.get("score"))),
         ))
     for key, effect in s["used_vouchers"]:
+        names.append(f"voucher: {key}")
         entities.append((["zone:owned_voucher", f"key:{key}", *_text("", effect)], _row(0.0, effect)))
 
     words, offsets = [], []
@@ -126,5 +143,5 @@ def encode(s: dict, actions: list[Action]) -> Observation:
         np.array([row for _, row in entities], np.float32),
         np.array([VERBS.index(a.verb) for a in actions], np.int16),
         np.array([start[a.area] + a.index if a.area else 0 for a in actions], np.int16),
-        targets,
+        targets, names,
     )

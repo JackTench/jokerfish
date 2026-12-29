@@ -19,6 +19,7 @@ uv sync
 uv run jokerfish train              # learn until Ctrl-C; run again to resume
 uv run jokerfish stats              # progress so far
 uv run jokerfish watch              # play one game, printing every move
+uv run jokerfish show               # explain the latest logged game (or: show SEED)
 uv run jokerfish eval --games 50    # strength on seeds it never trains on
 uv run jokerfish eval --random      # the same, playing randomly
 ```
@@ -29,6 +30,20 @@ go before the command: `uv run jokerfish --deck RED --run runs/red train`.
 Models and logs go in `runs/<name>/`: `latest.pt` after every update, `best.pt` for the
 best average over 100 runs, `win-<seed>.pt` for each win, and `log.jsonl`. If Balatro
 closes, training waits for it to come back.
+
+## Game logs
+
+Every game gets its own file, `runs/<name>/games/<date>/<time>-<seed>.jsonl`, with one
+line per decision: what the bot saw, what it chose and how likely that was, the
+runners-up, expected and actual chips, the reward, and the cards that swayed it most.
+`jokerfish show` prints one readably.
+
+The bot does not think in words, so nothing here is a written explanation. Influences are
+measured: each visible card is hidden in turn, and the effect is the change in the log of
+the choice's probability. Above 0 means the card argued for the choice.
+
+Early games take about 8 KB each, which at 1,500 games an hour is around 300 MB a day.
+Turn logs off with `jokerfish train --no-game-logs`.
 
 ## How it works
 
@@ -41,6 +56,7 @@ closes, training waits for it to come back.
 | `observe.py` | Turns the table into numbers, reading each card's own text |
 | `model.py` | Transformer that scores every legal action |
 | `ppo.py` | Learns from the results (PPO) |
+| `gamelog.py` | Writes and prints the per-game logs |
 | `train.py`, `cli.py` | Training loop, evaluation, commands |
 
 **What it is told:** the rules on which actions are legal, and the rewards: up to 0.5 for

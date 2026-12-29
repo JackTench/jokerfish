@@ -55,6 +55,7 @@ class BalatroEnv:
         self.actions: list[Action] = []
         self.episode = Episode("")
         self.last_score = 0.0  # chips scored by the most recent action
+        self.forced: list[str] = []  # moves made without asking since then
 
     # -- running a game ----------------------------------------------------
 
@@ -78,6 +79,7 @@ class BalatroEnv:
 
     def step(self, action: Action) -> tuple[float, bool]:
         """Act, then play out any forced moves. Returns (reward, run finished)."""
+        self.forced = []
         try:
             reward, done = self._apply(action)
             score = self.last_score
@@ -97,6 +99,7 @@ class BalatroEnv:
         """A single legal action is not a decision, so do not ask the agent."""
         total, done = 0.0, False
         while not done and len(self.actions) == 1:
+            self.forced.append(self.actions[0].verb)
             reward, done = self._apply(self.actions[0])
             total += reward
         return total, done

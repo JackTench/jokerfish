@@ -14,7 +14,8 @@ import torch
 from .actions import VERBS, TargetRules
 from .client import Client
 from .env import BalatroEnv, Episode, Rewards, random_seed
-from .model import Net, act
+from .gamelog import GameLog, describe
+from .model import Net, act, influences
 from .observe import encode
 from .ppo import PPOConfig, ScoreMemory, Step, update
 
@@ -46,9 +47,11 @@ def load_net(path: Path, device: str) -> tuple[Net, dict]:
 
 
 class Trainer:
-    def __init__(self, run: Path, env: BalatroEnv, cfg: PPOConfig, device: str, rollout: int = 512):
+    def __init__(self, run: Path, env: BalatroEnv, cfg: PPOConfig, device: str, rollout: int = 512,
+                 log_games: bool = True):
         self.run, self.env, self.cfg, self.device, self.rollout = run, env, cfg, device, rollout
         self.rng = random.Random()
+        self.log_games, self.game = log_games, None
         self.evals = {random_seed(r) for r in [random.Random(EVAL_RNG)] for _ in range(1000)}
         self.recent: deque[Episode] = deque(maxlen=100)
         self.memory = ScoreMemory()
@@ -79,22 +82,29 @@ class Trainer:
         while seed in self.evals:
             seed = random_seed(self.rng)
         self.env.reset(seed)
+        if self.log_games:
+            self.game = GameLog(self.run, self.env, "train", self.decisions)
 
     def collect(self) -> tuple[list[Step], float]:
         steps: list[Step] = []
         while len(steps) < self.rollout:
             obs = encode(self.env.state, self.env.actions)
-            i, logp, value = act(self.net, obs, self.device)
-            step = Step(obs, i, logp, value)
-            step.reward, step.done = self.env.step(self.env.actions[i])
+            t, state, actions = act(self.net, obs, self.device), self.env.state, self.env.actions
+            step = Step(obs, t.choice, t.logp, t.value)
+            sway = influences(self.net, obs, t.choice, self.device) if self.game else {}
+            step.reward, step.done = self.env.step(actions[t.choice])
+            if self.game:
+                self.game.decision(state, actions, obs, t, sway, step.reward)
             step.score = self.env.last_score
             step.cut_short = bool(self.env.episode.aborted)
             steps.append(step)
             if step.done:
+                if self.game:
+                    self.game.close()
                 self.finish(self.env.episode)
                 self.new_run()
-        _, _, last_value = act(self.net, encode(self.env.state, self.env.actions), self.device)
-        return steps, last_value
+        after = act(self.net, encode(self.env.state, self.env.actions), self.device)
+        return steps, after.value
 
     def finish(self, e: Episode) -> None:
         log(self.run, "episode", decisions=self.decisions, **episode_record(e))
@@ -150,33 +160,37 @@ class Trainer:
 
 
 def evaluate(env: BalatroEnv, net: Net | None, device: str, runs: int, greedy: bool = True,
-             verbose: bool = False, max_minutes: float | None = None) -> list[Episode]:
+             verbose: bool = False, max_minutes: float | None = None,
+             log_to: Path | None = None) -> list[Episode]:
     """Play held-out seeds without learning. With no network, play at random."""
     seeds, pick, start, out = random.Random(EVAL_RNG), random.Random(0), time.time(), []
     for _ in range(runs):
         if max_minutes and time.time() - start > max_minutes * 60:
             break
         env.reset(random_seed(seeds))
+        game = GameLog(log_to, env, "watch" if verbose else "eval") if log_to and net else None
         done = False
         while not done:
+            before, actions = env.state, env.actions
             if net is None:
-                i = pick.randrange(len(env.actions))
-            else:
-                i, _, value = act(net, encode(env.state, env.actions), device, greedy)
-            action, before = env.actions[i], env.state
-            _, done = env.step(action)
+                _, done = env.step(actions[pick.randrange(len(actions))])
+                continue
+            obs = encode(before, actions)
+            t = act(net, obs, device, greedy)
+            sway = influences(net, obs, t.choice, device) if game else {}
+            reward, done = env.step(actions[t.choice])
+            if game:
+                game.decision(before, actions, obs, t, sway, reward)
             if verbose:
-                note = f" -> {env.last_score:,.0f} chips" if action.verb == "play" else ""
-                worth = f" [expects {value:.1f}]" if net else ""
-                print(f"    {describe(before, action)}{note}{worth}", flush=True)
+                note = f" -> {env.last_score:,.0f} chips" if actions[t.choice].verb == "play" else ""
+                print(f"    {describe(before, actions[t.choice])}{note}", flush=True)
+        if game:
+            game.close()
+            if verbose:
+                print(f"Full log: {game.path}")
         e = env.episode
         out.append(e)
         print(f"{e.seed}: {'WON' if e.won else 'lost'} at ante {e.ante}, {e.blinds} blinds beaten"
               + (f" (abandoned: {e.aborted})" if e.aborted else ""), flush=True)
     return out
 
-
-def describe(state: dict, action) -> str:
-    cards = " ".join(state["hand"]["cards"][t]["key"] or "??" for t in action.targets)
-    name = state[action.area]["cards"][action.index]["label"] if action.area else ""
-    return " ".join(x for x in (action.verb, name, cards) if x)

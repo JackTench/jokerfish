@@ -1,4 +1,4 @@
-"""Command line: jokerfish train | watch | eval | stats"""
+"""Command line: jokerfish train | watch | eval | stats | show"""
 
 import argparse
 import json
@@ -7,6 +7,7 @@ from pathlib import Path
 import numpy as np
 
 from .env import Rewards
+from .gamelog import find_game, show
 from .ppo import PPOConfig
 
 
@@ -57,6 +58,8 @@ def main() -> None:
     t.add_argument("--reward-blind", type=float, default=Rewards.blind)
     t.add_argument("--reward-win", type=float, default=Rewards.win)
 
+    t.add_argument("--no-game-logs", action="store_true", help="do not save a file per game")
+
     w = sub.add_parser("watch", help="print every move of a few games")
     w.add_argument("--games", type=int, default=1)
     w.add_argument("--checkpoint", default="latest.pt")
@@ -69,10 +72,15 @@ def main() -> None:
     e.add_argument("--sample", action="store_true", help="sample moves, as in training")
 
     sub.add_parser("stats", help="show progress so far")
+    s = sub.add_parser("show", help="explain a logged game, move by move")
+    s.add_argument("game", nargs="?", help="a log file or a seed (default: the latest game)")
     a = p.parse_args()
 
     if a.command == "stats":
         return _stats(a.run)
+
+    if a.command == "show":
+        return show(find_game(a.run, a.game))
 
     from .train import Trainer, evaluate, load_net, make_env, pick_device  # torch is slow to import
 
@@ -83,9 +91,11 @@ def main() -> None:
     env = make_env(a.run, a.host, a.port, a.deck, a.stake, rewards)
     if a.command == "train":
         cfg = PPOConfig(lr=a.lr, entropy=a.entropy)
-        return Trainer(a.run, env, cfg, device, a.rollout).train(a.minutes)
+        return Trainer(a.run, env, cfg, device, a.rollout,
+                       not a.no_game_logs).train(a.minutes)
     net = None if a.command == "eval" and a.random else load_net(a.run / a.checkpoint, device)[0]
     if a.command == "watch":
-        _summary(evaluate(env, net, device, a.games, verbose=True))
+        _summary(evaluate(env, net, device, a.games, verbose=True, log_to=a.run))
     else:
-        _summary(evaluate(env, net, device, a.games, not a.sample, max_minutes=a.minutes))
+        _summary(evaluate(env, net, device, a.games, not a.sample, max_minutes=a.minutes,
+                          log_to=a.run))

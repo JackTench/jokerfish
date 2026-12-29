@@ -79,10 +79,15 @@ class Net(nn.Module):
             nn.init.normal_(head.weight, std=0.01)
             nn.init.zeros_(head.bias)
 
-    def forward(self, b: Batch):
-        """Returns (log-prob per action, predicted score per action, value per observation)."""
+    def forward(self, b: Batch, blank: torch.Tensor | None = None):
+        """Returns (log-prob per action, predicted score per action, value per observation).
+
+        `blank` lists entities (counted across the batch) to hide from the network.
+        """
         rows, width = b.mask.shape
         flat = self.entity(self.words(b.words, b.offsets) + self.numbers(b.numbers))
+        if blank is not None:
+            flat = flat.index_fill(0, blank, 0.0)
         grid = flat.new_zeros(rows * width, flat.shape[-1]).index_copy(0, b.slot, flat)
         seen = self.norm(self.encoder(
             grid.view(rows, width, -1), src_key_padding_mask=~b.mask)).reshape(rows * width, -1)
@@ -117,10 +122,43 @@ def segment_entropy(logp: torch.Tensor, owner: torch.Tensor, n: int) -> torch.Te
     return -logp.new_zeros(n).index_add(0, owner, logp.exp() * logp)
 
 
+@dataclass
+class Thought:
+    """A choice and everything that went into it."""
+
+    choice: int
+    logp: float
+    value: float         # total future reward expected from here
+    probs: np.ndarray    # chance of picking each action
+    scores: np.ndarray   # chips expected from each action (only means anything for plays)
+
+
 @torch.no_grad()
-def act(net: Net, obs: Observation, device, greedy: bool = False) -> tuple[int, float, float]:
-    """Choose an action. Returns (index, its log-prob, value of the state)."""
-    logp, _, value = net(collate([obs], device))
+def act(net: Net, obs: Observation, device, greedy: bool = False) -> Thought:
+    logp, score, value = net(collate([obs], device))
     logp = logp.cpu()
-    i = int(logp.argmax()) if greedy else int(torch.multinomial(F.softmax(logp, 0), 1))
-    return i, float(logp[i]), float(value)
+    probs = F.softmax(logp, 0)
+    i = int(logp.argmax()) if greedy else int(torch.multinomial(probs, 1))
+    chips = np.expm1(np.clip(score.cpu().numpy() * 5, 0, 700).astype(np.float64))
+    return Thought(i, float(logp[i]), float(value), probs.numpy(), chips)
+
+
+@torch.no_grad()
+def influences(net: Net, obs: Observation, choice: int, device, max_rows: int = 40_000) -> dict[int, float]:
+    """How much each visible thing swayed a choice.
+
+    Hides one entity at a time and re-asks the network. The result is the change in
+    the choice's log-probability due to that entity: above 0, it argued for the
+    choice; below 0, against. This measures the network, it is not a story about it.
+    """
+    named = [i for i, name in enumerate(obs.names) if name]
+    n_ent, n_act = len(obs.offsets), len(obs.verbs)
+    chunk = max(1, max_rows // n_act - 1)
+    out = {}
+    for at in range(0, len(named), chunk):
+        part = named[at : at + chunk]
+        b = collate([obs] * (len(part) + 1), device)  # the last copy is left intact
+        blank = torch.tensor([row * n_ent + e for row, e in enumerate(part)], device=device)
+        logp = net(b, blank)[0][b.first + choice].cpu().numpy()
+        out |= {e: float(logp[-1] - x) for e, x in zip(part, logp[:-1])}
+    return out

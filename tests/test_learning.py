@@ -65,11 +65,12 @@ def test_learns_to_pick_pairs():
         hits = 0
         for _ in range(n):
             (obs, actions), hand = deal()
-            i, logp, value = act(net, obs, "cpu")
+            t = act(net, obs, "cpu")
+            i = t.choice
             hit = is_pair(hand, actions[i])
             hits += hit
             if collect is not None:
-                collect.append(Step(obs, i, logp, value, float(hit), True))
+                collect.append(Step(obs, i, t.logp, t.value, float(hit), True))
         return hits / n
 
     net = Net(48, 1, 2)
