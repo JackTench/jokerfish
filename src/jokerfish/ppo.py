@@ -1,0 +1,148 @@
+"""Proximal Policy Optimisation: nudge the policy towards what went better than expected."""
+
+from collections import deque
+from dataclasses import dataclass
+
+import numpy as np
+import torch
+import torch.nn.functional as F
+
+from .actions import VERBS
+from .model import Net, collate, segment_entropy
+from .observe import Observation
+
+PLAY = VERBS.index("play")
+
+
+@dataclass
+class Step:
+    obs: Observation
+    action: int
+    logp: float
+    value: float
+    reward: float = 0.0
+    done: bool = False
+    score: float = 0.0       # chips this action scored
+    cut_short: bool = False  # the run was abandoned, not lost
+
+
+@dataclass
+class PPOConfig:
+    lr: float = 2.5e-4
+    gamma: float = 0.997     # a run is hundreds of decisions, so look far ahead
+    lam: float = 0.95
+    clip: float = 0.2
+    entropy: float = 0.01
+    value_weight: float = 0.5
+    score_weight: float = 0.1
+    epochs: int = 4
+    minibatch: int = 128
+    target_kl: float = 0.03
+    grad_norm: float = 0.5
+    replay_batches: int = 16
+
+
+def score_target(chips: float) -> float:
+    return float(np.log1p(chips)) / 5
+
+
+class ScoreMemory:
+    """Past plays and what they scored.
+
+    PPO must throw experience away once the policy changes, but "this hand with
+    these jokers scored 1,240" stays true. Replaying it teaches the network how
+    scoring works from far fewer games.
+    """
+
+    def __init__(self, size: int = 20_000):
+        self.plays: deque[tuple[Observation, float]] = deque(maxlen=size)
+
+    def add(self, steps: list[Step]) -> None:
+        for s in steps:
+            if s.obs.verbs[s.action] == PLAY and not s.cut_short:
+                o, i = s.obs, slice(s.action, s.action + 1)
+                only = Observation(o.words, o.offsets, o.numbers,
+                                   o.verbs[i].copy(), o.subjects[i].copy(), o.targets[i].copy())
+                self.plays.append((only, score_target(s.score)))
+
+    def train(self, net: Net, opt, cfg: PPOConfig, device) -> float:
+        if len(self.plays) < cfg.minibatch:
+            return 0.0
+        losses = []
+        for _ in range(cfg.replay_batches):
+            sample = [self.plays[i] for i in np.random.randint(len(self.plays), size=cfg.minibatch)]
+            _, guess, _ = net(collate([o for o, _ in sample], device))
+            want = torch.tensor([t for _, t in sample], device=device)
+            loss = F.smooth_l1_loss(guess, want)
+            opt.zero_grad(set_to_none=True)
+            (cfg.score_weight * loss).backward()
+            torch.nn.utils.clip_grad_norm_(net.parameters(), cfg.grad_norm)
+            opt.step()
+            losses.append(loss.item())
+        return float(np.mean(losses))
+
+
+def advantages(steps: list[Step], last_value: float, gamma: float, lam: float) -> np.ndarray:
+    """Generalised advantage estimation, backwards over consecutive runs."""
+    out, running, next_value = np.zeros(len(steps), np.float32), 0.0, last_value
+    for i in reversed(range(len(steps))):
+        s = steps[i]
+        if s.done:
+            # A crash is not a mistake: assume the run would have gone as expected.
+            running, next_value = 0.0, s.value if s.cut_short else 0.0
+        delta = s.reward + gamma * next_value - s.value
+        running = delta + gamma * lam * running
+        out[i], next_value = running, s.value
+    return out
+
+
+def update(net: Net, opt, steps: list[Step], last_value: float, cfg: PPOConfig, device) -> dict:
+    adv = advantages(steps, last_value, cfg.gamma, cfg.lam)
+    returns = adv + np.array([s.value for s in steps], np.float32)
+    old_logp = np.array([s.logp for s in steps], np.float32)
+    chosen = np.array([s.action for s in steps])
+    is_play = np.array([s.obs.verbs[s.action] == PLAY for s in steps])
+    score = np.array([score_target(s.score) for s in steps], np.float32)
+    norm_adv = (adv - adv.mean()) / (adv.std() + 1e-8)
+
+    def pick(x, idx):
+        return torch.as_tensor(x[idx], device=device)
+
+    logs, stop, epochs = [], False, 0
+    net.train()
+    for _ in range(cfg.epochs):
+        order = np.random.permutation(len(steps))
+        for idx in np.array_split(order, max(1, len(order) // cfg.minibatch)):
+            b = collate([steps[i].obs for i in idx], device)
+            logp_all, score_all, value = net(b)
+            at = b.first + pick(chosen, idx)
+            logp, a = logp_all[at], pick(norm_adv, idx)
+            change = logp - pick(old_logp, idx)
+            ratio = change.exp()
+            policy = -torch.min(ratio * a, ratio.clamp(1 - cfg.clip, 1 + cfg.clip) * a).mean()
+            value_loss = F.smooth_l1_loss(value, pick(returns, idx))
+            entropy = segment_entropy(logp_all, b.owner, len(idx)).mean()
+            played = pick(is_play, idx).float()
+            score_loss = (F.smooth_l1_loss(score_all[at], pick(score, idx), reduction="none")
+                          * played).sum() / played.sum().clamp(min=1)
+            loss = (policy + cfg.value_weight * value_loss
+                    + cfg.score_weight * score_loss - cfg.entropy * entropy)
+            opt.zero_grad(set_to_none=True)
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(net.parameters(), cfg.grad_norm)
+            opt.step()
+            kl = (ratio - 1 - change).mean().item()
+            logs.append((policy.item(), value_loss.item(), score_loss.item(), entropy.item(), kl))
+            if kl > cfg.target_kl:
+                stop = True
+                break
+        epochs += 1
+        if stop:
+            break
+    net.eval()
+    spread = float(np.var(returns))
+    names = ("policy_loss", "value_loss", "score_loss", "entropy", "kl")
+    return dict(zip(names, map(float, np.mean(logs, 0)))) | {
+        "epochs": epochs,
+        "explained_variance": 1 - float(np.var(adv)) / spread if spread > 0 else 0.0,
+    }
