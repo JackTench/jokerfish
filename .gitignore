@@ -227,3 +227,12 @@ __marimo__/
 # jokerfish: checkpoints, metrics and game logs
 /runs/
 /logs/
+# models, play memory and game saves copied outside runs/
+*.pt
+*.npz
+*.jkr
+# tools/bench.py output, as named in its instructions
+/before.json
+/after.json
+# personal Claude Code settings
+.claude/settings.local.json
