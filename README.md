@@ -91,7 +91,11 @@ cannot scramble them (as in Phasic Policy Gradient).
 
 ## Development
 
+`AGENTS.md` has the working notes for people and AI assistants changing the code.
+
 ```sh
 uv run pytest                        # no game needed
 uv run python tools/exercise.py 50   # needs the game; cheats to reach late antes
+uv run python tools/analyse.py       # what it has learned, from the logs
+uv run python tools/bench.py         # needs the game; speed and same-game check
 ```
