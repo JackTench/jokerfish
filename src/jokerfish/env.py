@@ -3,6 +3,7 @@
 import random
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from .actions import Action, TargetRules, legal_actions
 from .client import ApiError, Client, GameGone, NoReply
@@ -31,6 +32,7 @@ class Episode:
     reward: float = 0.0
     won: bool = False
     aborted: str = ""     # why the run was cut short, if it was
+    practice: int = 0     # ante it was started from, if from a save point
     started: float = field(default_factory=time.time)
 
 
@@ -65,17 +67,44 @@ class BalatroEnv:
             try:
                 self.client.call("menu")
                 raw = self.client.call("start", deck=self.deck, stake=self.stake, seed=seed)
-                self.episode = Episode(seed)
-                self._swaps, self._tarot_used = 0, False
-                self._tag_pack = self._late_reply = False
-                self._rejected: set[Action] = set()
-                self._observe(self._settle(raw))
-                self._advance_forced()
+                self._begin(Episode(seed), raw)
                 return
             except (ApiError, NoReply, GameGone, Stuck) as e:
                 print(f"Could not start a run ({e}); retrying", flush=True)
                 time.sleep(2)
         raise RuntimeError("Balatro is running but refuses to start a run")
+
+    def resume(self, path: Path) -> bool:
+        """Start from a save point. Returns False if it will not load."""
+        self.client.wait_until_up()
+        try:
+            self.client.call("menu")
+            self.client.call("load", path=str(path))
+            raw = self._hold_still()
+            seed = path.stem.split("-")[0]
+            self._begin(Episode(seed, practice=int(raw["ante_num"])), raw)
+        except (ApiError, NoReply, GameGone, Stuck) as e:
+            print(f"Could not load {path.name} ({e})", flush=True)
+            return False
+        return self.state["state"] != "GAME_OVER"
+
+    def save_game(self, path: Path) -> bool:
+        try:
+            self.client.call("save", path=str(path))
+        except (ApiError, NoReply, GameGone) as e:
+            print(f"Could not save {path.name} ({e})", flush=True)
+            return False
+        return path.exists()
+
+    def _begin(self, episode: Episode, raw: dict) -> None:
+        self.episode = episode
+        # After a save, assume no Tarot or Planet was used: at worst The Fool is not
+        # offered from a pack until the next one is.
+        self._swaps, self._tarot_used = 0, False
+        self._tag_pack = self._late_reply = False
+        self._rejected: set[Action] = set()
+        self._observe(self._settle(raw))
+        self._advance_forced()
 
     def step(self, action: Action) -> tuple[float, bool]:
         """Act, then play out any forced moves. Returns (reward, run finished)."""

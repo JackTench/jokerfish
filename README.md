@@ -6,7 +6,7 @@ learns only from how its runs turn out.
 
 ## Running it
 
-Start Balatro with BalatroBot. Headless mode should be the fastest way to train:
+Start Balatro with BalatroBot. Headless mode is about twice as fast to train with:
 
 ```sh
 uvx balatrobot serve --fast --headless
@@ -31,6 +31,15 @@ Models and logs go in `runs/<name>/`: `latest.pt` after every update, `best.pt` 
 best average over 100 runs, `win-<seed>.pt` for each win, `memory.npz` for the plays it
 still practises scoring on, and `log.jsonl`. If Balatro
 closes, training waits for it to come back.
+
+## Practising late antes
+
+A game that ends in ante 1 teaches nothing about ante 5. So whenever the bot leaves a shop
+in ante 2 or later, that moment is saved to `runs/<name>/savepoints/` (the newest 50 per
+ante), and 30% of training games start from a random save point. Those games are logged,
+but are left out of `blinds`, `wins`, `best.pt` and `stats`, which only cover full games.
+In the training output, `practice +1.50` means practice games beat 1.5 more blinds on
+average from where they started. Change the share with `jokerfish train --practice 0.5`.
 
 ## Game logs
 
@@ -57,6 +66,7 @@ Turn logs off with `jokerfish train --no-game-logs`.
 | `observe.py` | Turns the table into numbers, reading each card's own text |
 | `model.py` | Transformer that scores every legal action |
 | `ppo.py` | Learns from the results (PPO) |
+| `savepoints.py` | Keeps mid-game saves to practise from |
 | `gamelog.py` | Writes and prints the per-game logs |
 | `train.py`, `cli.py` | Training loop, evaluation, commands |
 

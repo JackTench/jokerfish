@@ -18,6 +18,7 @@ from .gamelog import GameLog, describe
 from .model import Net, act, influences
 from .observe import encode
 from .ppo import PPOConfig, ScoreMemory, Step, update
+from .savepoints import SavePoints
 
 MEMORY_EVERY = 10  # updates between saves of the play memory; it is also saved on exit
 EVAL_RNG = 20_000  # evaluation seeds come from here and are never trained on
@@ -49,12 +50,14 @@ def load_net(path: Path, device: str) -> tuple[Net, dict]:
 
 class Trainer:
     def __init__(self, run: Path, env: BalatroEnv, cfg: PPOConfig, device: str, rollout: int = 512,
-                 log_games: bool = True):
+                 log_games: bool = True, practice: float = 0.3):
         self.run, self.env, self.cfg, self.device, self.rollout = run, env, cfg, device, rollout
         self.rng = random.Random()
         self.log_games, self.game = log_games, None
         self.evals = {random_seed(r) for r in [random.Random(EVAL_RNG)] for _ in range(1000)}
         self.recent: deque[Episode] = deque(maxlen=100)
+        self.practice, self.points = practice, SavePoints(run / "savepoints")
+        self.recent_practice: deque[Episode] = deque(maxlen=100)
         self.memory = ScoreMemory()
         self.unlearned: list[Step] = []  # played since the last update
         self.updates = self.decisions = self.episodes = self.wins = 0
@@ -86,12 +89,22 @@ class Trainer:
         os.replace(tmp, self.run / name)  # never leave a half-written checkpoint
 
     def new_run(self) -> None:
-        seed = random_seed(self.rng)
-        while seed in self.evals:
+        if not (self.rng.random() < self.practice and self.resume_run()):
             seed = random_seed(self.rng)
-        self.env.reset(seed)
+            while seed in self.evals:
+                seed = random_seed(self.rng)
+            self.env.reset(seed)
         if self.log_games:
             self.game = GameLog(self.run, self.env, "train", self.decisions)
+
+    def resume_run(self) -> bool:
+        path = self.points.pick(self.rng)
+        if path is None:
+            return False
+        if self.env.resume(path):
+            return True
+        path.unlink(missing_ok=True)  # never retry a save that may crash the game
+        return False
 
     def collect(self) -> tuple[list[Step], float]:
         steps = self.unlearned = []
@@ -106,6 +119,9 @@ class Trainer:
             step.score = self.env.last_score
             step.cut_short = bool(self.env.episode.aborted)
             steps.append(step)
+            if (self.practice and not step.done and actions[t.choice].verb == "next_round"
+                    and self.env.state["state"] == "BLIND_SELECT"):
+                self.points.keep(self.env)
             if step.done:
                 if self.game:
                     self.game.close()
@@ -118,6 +134,11 @@ class Trainer:
         log(self.run, "episode", decisions=self.decisions, **episode_record(e))
         if e.aborted:
             print(f"  run {e.seed} abandoned: {e.aborted}", flush=True)
+            return
+        if e.practice:  # not a full game, so kept out of every headline number
+            self.recent_practice.append(e)
+            if e.won:
+                print(f"  won a practice game started from ante {e.practice}", flush=True)
             return
         self.episodes += 1
         self.wins += e.won
@@ -155,6 +176,8 @@ class Trainer:
         r = self.recent
         mean = {k: float(np.mean([getattr(e, k) for e in r])) if r else 0.0
                 for k in ("blinds", "ante", "reward")}
+        p = self.recent_practice
+        mean["practice_blinds"] = float(np.mean([e.blinds for e in p])) if p else 0.0
         verbs = np.bincount([s.obs.verbs[s.action] for s in steps], minlength=len(VERBS))
         log(self.run, "update", update=self.updates, decisions=self.decisions, episodes=self.episodes,
             wins=self.wins, play_seconds=round(play_time, 1), learn_seconds=round(learn_time, 1),
@@ -163,6 +186,7 @@ class Trainer:
             **{k: round(v, 5) for k, v in stats.items()})
         print(f"update {self.updates:5d} | {self.decisions:9,} decisions | {self.episodes:6,} runs | "
               f"last {len(r)}: blinds {mean['blinds']:.2f} ante {mean['ante']:.2f} | wins {self.wins} | "
+              f"practice +{mean['practice_blinds']:.2f} | "
               f"entropy {stats['entropy']:.2f} | score error {stats['score_loss']:.4f} | "
               f"{len(steps) / play_time:.1f}/s + {learn_time:.0f}s learning", flush=True)
         if len(r) == r.maxlen and mean["blinds"] > self.best:

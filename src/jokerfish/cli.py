@@ -23,7 +23,7 @@ def _summary(episodes) -> None:
 
 def _stats(run: Path, buckets: int = 12) -> None:
     rows = [json.loads(line) for line in open(run / "log.jsonl")]
-    games = [r for r in rows if r["kind"] == "episode" and not r["aborted"]]
+    games = [r for r in rows if r["kind"] == "episode" and not r["aborted"] and not r.get("practice")]
     updates = [r for r in rows if r["kind"] == "update"]
     if not games or not updates:
         print("Nothing logged yet.")
@@ -54,6 +54,8 @@ def main() -> None:
     t.add_argument("--rollout", type=int, default=512, help="decisions between updates")
     t.add_argument("--lr", type=float, default=PPOConfig.lr)
     t.add_argument("--entropy", type=float, default=PPOConfig.entropy, help="how much to explore")
+    t.add_argument("--practice", type=float, default=0.3, metavar="SHARE",
+                   help="share of games started from a save point (default 0.3, 0 for none)")
     t.add_argument("--reward-score", type=float, default=Rewards.score)
     t.add_argument("--reward-blind", type=float, default=Rewards.blind)
     t.add_argument("--reward-win", type=float, default=Rewards.win)
@@ -92,7 +94,7 @@ def main() -> None:
     if a.command == "train":
         cfg = PPOConfig(lr=a.lr, entropy=a.entropy)
         return Trainer(a.run, env, cfg, device, a.rollout,
-                       not a.no_game_logs).train(a.minutes)
+                       not a.no_game_logs, a.practice).train(a.minutes)
     net = None if a.command == "eval" and a.random else load_net(a.run / a.checkpoint, device)[0]
     if a.command == "watch":
         _summary(evaluate(env, net, device, a.games, verbose=True, log_to=a.run))

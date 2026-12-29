@@ -48,7 +48,8 @@ class GameLog:
         self.path = folder / f"{time.strftime('%H%M%S', now)}-{env.episode.seed}.jsonl"
         self._file = open(self.path, "w", buffering=1)
         self._write("game", seed=env.episode.seed, deck=env.deck, stake=env.stake, source=source,
-                    started=time.strftime("%Y-%m-%dT%H:%M:%S%z", now), trained_on_decisions=trained_on)
+                    started=time.strftime("%Y-%m-%dT%H:%M:%S%z", now), trained_on_decisions=trained_on,
+                    practice_from_ante=env.episode.practice or None)
 
     def _write(self, kind: str, **data) -> None:
         self._file.write(json.dumps({"kind": kind} | data) + "\n")
@@ -95,7 +96,8 @@ def show(path: Path) -> None:
     for line in open(path):
         d = json.loads(line)
         if d["kind"] == "game":
-            print(f"Seed {d['seed']}, {d['deck']} deck, {d['stake']} stake ({d['source']})")
+            print(f"Seed {d['seed']}, {d['deck']} deck, {d['stake']} stake ({d['source']})"
+                  + (f", practice from ante {d['practice_from_ante']}" if d.get("practice_from_ante") else ""))
         elif d["kind"] == "result":
             end = "WON" if d["won"] else f"abandoned: {d['aborted']}" if d["aborted"] else "lost"
             print(f"\n{end} at ante {d['ante']} with {d['blinds']} blinds beaten, {d['decisions']} decisions")
