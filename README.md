@@ -70,6 +70,8 @@ out what they mean.
 
 It also learns to predict how many chips each play will score. Past plays are replayed for
 this, because it stays true however the strategy changes.
+This practice has its own optimiser, and is held to the bot's current choices so that it
+cannot scramble them (as in Phasic Policy Gradient).
 
 ## Known limits
 

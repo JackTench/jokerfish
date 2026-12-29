@@ -41,7 +41,9 @@ class PPOConfig:
     minibatch: int = 128
     target_kl: float = 0.03
     grad_norm: float = 0.5
-    replay_batches: int = 16
+    replay_batches: int = 200  # 16 was too few to learn that a pair beats nothing
+    anchor_batch: int = 8        # states per practice batch that hold the strategy still
+    anchor_weight: float = 0.1
 
 
 def score_target(chips: float) -> float:
@@ -98,21 +100,41 @@ class ScoreMemory:
             self.plays.extend(zip((Observation(*p) for p in zip(*parts)), f["scores"].tolist()))
         return True
 
-    def train(self, net: Net, opt, cfg: PPOConfig, device) -> float:
+    def train(self, net: Net, opt, recent: list[Observation], cfg: PPOConfig, device) -> dict:
+        """Practise predicting scores, while holding on to the current strategy.
+
+        Both share one network, so practice alone would scramble the policy. Each
+        batch therefore also includes `recent` states, on which the policy and value
+        must stay as they were (the idea behind Phasic Policy Gradient).
+        `opt` must not be PPO's: its running averages would all but mute practice.
+        """
         if len(self.plays) < cfg.minibatch:
-            return 0.0
-        losses = []
+            return {"replay_loss": 0.0, "replay_drift": 0.0}
+        kept = []
+        with torch.no_grad():
+            for o in recent:
+                logp, _, value = net(collate([o], device))
+                kept.append((logp, value))
+        losses, drifts = [], []
         for _ in range(cfg.replay_batches):
             sample = [self.plays[i] for i in np.random.randint(len(self.plays), size=cfg.minibatch)]
             _, guess, _ = net(collate([o for o, _ in sample], device))
             want = torch.tensor([t for _, t in sample], device=device)
             loss = F.smooth_l1_loss(guess, want)
+
+            idx = np.random.randint(len(recent), size=cfg.anchor_batch)
+            logp, _, value = net(collate([recent[i] for i in idx], device))
+            old_logp = torch.cat([kept[i][0] for i in idx])
+            drift = (old_logp.exp() * (old_logp - logp)).sum() / len(idx)
+            moved = F.smooth_l1_loss(value, torch.cat([kept[i][1] for i in idx]))
+
             opt.zero_grad(set_to_none=True)
-            (cfg.score_weight * loss).backward()
+            (loss + cfg.anchor_weight * (drift + moved)).backward()
             torch.nn.utils.clip_grad_norm_(net.parameters(), cfg.grad_norm)
             opt.step()
             losses.append(loss.item())
-        return float(np.mean(losses))
+            drifts.append(drift.item())
+        return {"replay_loss": float(np.mean(losses)), "replay_drift": float(np.mean(drifts))}
 
 
 def advantages(steps: list[Step], last_value: float, gamma: float, lam: float) -> np.ndarray:

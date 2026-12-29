@@ -71,11 +71,15 @@ class Trainer:
         else:
             self.net, saved = Net().to(device).eval(), None
         self.opt = torch.optim.Adam(self.net.parameters(), lr=cfg.lr, eps=1e-5)
+        self.practice_opt = torch.optim.Adam(self.net.parameters(), lr=cfg.lr, eps=1e-5)
         if saved:
             self.opt.load_state_dict(saved["opt"])
+            if "practice_opt" in saved:  # absent from older checkpoints
+                self.practice_opt.load_state_dict(saved["practice_opt"])
 
     def save(self, name: str) -> None:
-        state = {"net": self.net.state_dict(), "opt": self.opt.state_dict(), "config": self.net.config}
+        state = {"net": self.net.state_dict(), "config": self.net.config,
+                 "opt": self.opt.state_dict(), "practice_opt": self.practice_opt.state_dict()}
         state |= {k: getattr(self, k) for k in ("updates", "decisions", "episodes", "wins", "best")}
         tmp = self.run / f".{name}.tmp"
         torch.save(state, tmp)
@@ -134,7 +138,8 @@ class Trainer:
                 stats = update(self.net, self.opt, steps, last_value, self.cfg, self.device)
                 self.memory.add(steps)
                 self.unlearned = []
-                stats["replay_loss"] = self.memory.train(self.net, self.opt, self.cfg, self.device)
+                stats |= self.memory.train(
+                    self.net, self.practice_opt, [s.obs for s in steps], self.cfg, self.device)
                 self.updates += 1
                 self.decisions += len(steps)
                 self.report(steps, stats, play_time, time.time() - t)

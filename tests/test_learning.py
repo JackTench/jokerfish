@@ -118,3 +118,23 @@ def test_ctrl_c_keeps_plays_made_since_the_last_update(tmp_path):
     Trainer(tmp_path, env, PPOConfig(), "cpu", log_games=False).train()
     resumed = Trainer(tmp_path, env, PPOConfig(), "cpu", log_games=False)
     assert len(resumed.memory.plays) == 3
+
+
+def test_practice_learns_scores_without_changing_the_strategy():
+    torch.manual_seed(0), np.random.seed(0)
+    obs, actions = observe(raw_state(round={"hands_left": 1, "discards_left": 0}))
+    net, memory = Net(32, 1, 2), ScoreMemory()
+    memory.add([Step(obs, i, 0, 0, score=10.0 ** len(a.targets)) for i, a in enumerate(actions)])
+
+    def look():
+        with torch.no_grad():
+            return net(collate([obs], "cpu"))
+
+    old_logp, old_score, old_value = look()
+    want = torch.tensor([np.log1p(10.0 ** len(a.targets)) / 5 for a in actions], dtype=torch.float32)
+    opt = torch.optim.Adam(net.parameters(), lr=1e-3)
+    memory.train(net, opt, [obs], PPOConfig(minibatch=64), "cpu")
+    logp, score, value = look()
+    assert (score - want).square().mean() < 0.1 * (old_score - want).square().mean()
+    assert (old_logp.exp() * (old_logp - logp)).sum() < 0.05
+    assert abs(value - old_value) < 0.2
