@@ -49,6 +49,8 @@ client.call -> state.visible_state -> actions.legal_actions -> observe.encode ->
 - **No strategy in code.** The user wants it to work things out itself. Legality rules and
   the reward (`env.Rewards`) are the only game knowledge allowed. Do not add poker-hand
   detection, joker values, or rewards for money, hand types and so on. Tools and tests may.
+  The one agreed exception is `lessons.py`, which teaches what the standard poker hands are and
+  score. It must never say when to go for one.
 - **No cheating.** The API leaks the draw order, face-down cards and the seed. Only
   `state.py` handles raw state, and it removes them. Never use `add` or `set` in training.
 - **Ask the user before changing the design**, and prefer measuring to guessing.
@@ -79,17 +81,17 @@ client.call -> state.visible_state -> actions.legal_actions -> observe.encode ->
   (KL about 0.8 after 8 rounds, against about 0.005 with the anchor).
 - The pairwise "agree" term in `model.py` matters: without it the network was much slower to
   notice matching cards (R² 0.51 against 0.96 at the same step).
-- **It does not know straights or flushes exist** (30 December 2026): it plays a straight in about
-  0.1% of hands and a flush in 0.02%, though it often holds one. 20,000 remembered plays held
-  only about 35. Tried on copies, 5 rounds of practice each; the figures are what it thinks a
-  held flush / straight is worth, starting from 24 / 72 (true value about 300):
-  - Replaying surprising plays more often: 26 / 76. No use.
-  - The game's hand guide (one example per hand, in the API's `hands`), suits swapped at random:
-    33 / 96. It memorises the example.
-  - 3,000 varied, correctly scored straights and flushes: 87 / 269. Works, at a small cost to
-    other predictions, but means generating hands from poker's rules, so the user must agree.
+- **Straights and flushes** were never found by play alone (0.1% and 0.02% of hands), since four of a
+  suit scores nothing extra and 20,000 remembered plays held only about 35. `lessons.py` now makes
+  1,600 example hands per practice session. Its scoring matched the game on all 7,634 checkable
+  real plays. On a copy, after 7 rounds and in joker-free states, a held flush was rated above a
+  pair 64% of the time (from 0%). Whether it then *plays* them is not yet known.
+  - Tried and dropped: replaying surprising plays more; the game's own hand guide (one example per
+    hand, so it memorised it); near-miss lessons (flush preferred less often, little gain).
+  - Known cost: it overrates high-card hands somewhat, and overall prediction error rises from
+    0.047 to about 0.06. Flushes are still undervalued, more so with jokers.
 - Hand-made states from `tests/helpers.py` differ from real ones, and lessons in them barely carry
-  over: the varied hands above did nothing until placed in real states. Use observations from
+  over: 3,000 varied hands did nothing until placed in real states. Use observations from
   `memory.npz`, for training and for judging predictions.
 - A 5-card play contains a pair or better about 50% of the time by chance. Compare against
   chance before claiming the bot has learned something.

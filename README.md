@@ -65,16 +65,18 @@ Turn logs off with `jokerfish train --no-game-logs`.
 | `env.py` | Plays runs, hands out rewards, recovers from hangs |
 | `observe.py` | Turns the table into numbers, reading each card's own text |
 | `model.py` | Transformer that scores every legal action |
+| `lessons.py` | Makes example poker hands to practise on |
 | `ppo.py` | Learns from the results (PPO) |
 | `savepoints.py` | Keeps mid-game saves to practise from |
 | `gamelog.py` | Writes and prints the per-game logs |
 | `train.py`, `cli.py` | Training loop, evaluation, commands |
 
 **What it is told:** the rules on which actions are legal, and the rewards: up to 0.5 for
-chips towards a blind, 1 for beating a blind, 10 for winning. The rewards can be changed
+chips towards a blind, 1 for beating a blind, 10 for winning. It is also shown example poker
+hands with their scores, because it was not finding straights and flushes by itself. The rewards can be changed
 with `--reward-score`, `--reward-blind` and `--reward-win`.
 
-**What it is not told:** what poker hands are worth, what any joker does, or that money,
+**What it is not told:** when to go for a hand, what any joker does, or that money,
 synergies or levelling hands matter. It reads card descriptions as words and has to work
 out what they mean.
 

@@ -1,6 +1,7 @@
 """Proximal Policy Optimisation: nudge the policy towards what went better than expected."""
 
 import os
+import random
 from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
@@ -10,6 +11,7 @@ import torch
 import torch.nn.functional as F
 
 from .actions import VERBS
+from .lessons import make_lessons
 from .model import Net, collate, segment_entropy
 from .observe import FEATURES, VOCAB, Observation
 
@@ -42,6 +44,8 @@ class PPOConfig:
     target_kl: float = 0.03
     grad_norm: float = 0.5
     replay_batches: int = 200  # 16 was too few to learn that a pair beats nothing
+    lessons: int = 1600          # fresh example poker hands made for each practice session
+    lesson_share: float = 0.25   # share of each practice batch that is lessons
     anchor_batch: int = 8        # states per practice batch that hold the strategy still
     anchor_weight: float = 0.1
 
@@ -115,9 +119,16 @@ class ScoreMemory:
             for o in recent:
                 logp, _, value = net(collate([o], device))
                 kept.append((logp, value))
+        plays = list(self.plays)
+        wanted = int(cfg.minibatch * cfg.lesson_share)
+        lessons = [(o, score_target(chips)) for o, chips in
+                   make_lessons(plays, cfg.lessons, random.Random())] if wanted else []
+        n_lessons = wanted if lessons else 0
         losses, drifts = [], []
         for _ in range(cfg.replay_batches):
-            sample = [self.plays[i] for i in np.random.randint(len(self.plays), size=cfg.minibatch)]
+            sample = [plays[i] for i in np.random.randint(len(plays), size=cfg.minibatch - n_lessons)]
+            if n_lessons:
+                sample += [lessons[i] for i in np.random.randint(len(lessons), size=n_lessons)]
             _, guess, _ = net(collate([o for o, _ in sample], device))
             want = torch.tensor([t for _, t in sample], device=device)
             loss = F.smooth_l1_loss(guess, want)

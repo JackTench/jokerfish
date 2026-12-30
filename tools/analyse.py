@@ -21,7 +21,9 @@ def hand_kind(cards: list[str]) -> str:
     ranks = sorted(RANKS.index(c[2]) for c in cards)
     flush = len(cards) == 5 and len({c[0] for c in cards}) == 1
     straight = len(set(ranks)) == 5 and (ranks[4] - ranks[0] == 4 or ranks == [0, 1, 2, 3, 12])
-    if flush or straight or counts[0] >= 3:
+    if counts[0] < 4 and (flush or straight):
+        return "straight" if straight else "flush"
+    if counts[0] >= 3:
         return "better"
     if counts[0] == 2:
         return "two pair" if counts[1] == 2 else "pair"
@@ -41,7 +43,7 @@ if not games:
 
 print(f"{len(games):,} full games from ante 1 (practice games left out)\n")
 print("up to game  blinds ± error  chips/play  prediction corr  cards/play  pair or better  "
-      "discards  buys  uses  rerolls   (last four per game)")
+      "straights  flushes  discards  buys  uses  rerolls   (last four per game)")
 done = 0
 for chunk in np.array_split(np.arange(len(games)), min(rows, len(games))):
     done += len(chunk)
@@ -57,8 +59,9 @@ for chunk in np.array_split(np.arange(len(games)), min(rows, len(games))):
                 kinds[hand_kind(cards)] += 1
                 plays.append((d["chose"]["expected_chips"], d["chose"]["actual_chips"]))
     logs = np.log1p(np.array(plays, float))
-    n, made = len(chunk), kinds["pair"] + kinds["two pair"] + kinds["better"]
+    n, made = len(chunk), sum(v for k, v in kinds.items() if k not in ("high card", "unknown"))
     print(f"{done:10,}  {np.mean(blinds):6.2f} ± {np.std(blinds) / n**0.5:.2f}  "
           f"{np.mean([a for _, a in plays]):11,.0f}  {np.corrcoef(logs.T)[0, 1]:15.2f}  "
           f"{np.mean(sizes):10.2f}  {made / max(1, sum(kinds.values())):14.0%}  "
+          f"{kinds['straight'] / len(plays):9.2%}  {kinds['flush'] / len(plays):7.2%}  "
           f"{verbs['discard'] / n:8.1f}  {verbs['buy'] / n:4.1f}  {verbs['use'] / n:4.1f}  {verbs['reroll'] / n:7.2f}")
