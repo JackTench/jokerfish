@@ -77,6 +77,12 @@ client.call -> state.visible_state -> actions.legal_actions -> observe.encode ->
   (KL about 0.8 after 8 rounds, against about 0.005 with the anchor).
 - The pairwise "agree" term in `model.py` matters: without it the network was much slower to
   notice matching cards (R² 0.51 against 0.96 at the same step).
+- **It does not know straights or flushes exist** (30 December 2026): it plays a straight in about
+  0.1% of hands and a flush in 0.02%, though it often holds one. Replaying surprising plays more
+  often did not help: 20,000 remembered plays held only about 35 of them. Adding 50 correctly
+  scored examples of each to a copy raised what it thinks a held straight is worth from 72 to
+  over 200 chips; flushes were slower (24 to 45, or 109 with 200 examples). It lacks examples,
+  not attention.
 - Hand-made states from `tests/helpers.py` differ from real ones. Judge predictions on real
   held-out plays from `memory.npz`.
 - A 5-card play contains a pair or better about 50% of the time by chance. Compare against
