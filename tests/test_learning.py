@@ -6,7 +6,8 @@ import torch
 
 from helpers import area, raw_card, raw_state
 from jokerfish.actions import TargetRules, legal_actions
-from jokerfish.model import Net, act, collate, segment_log_softmax
+from jokerfish.model import (
+    Net, act, collate, load_optimiser, load_weights, segment_log_softmax, try_best_play)
 from jokerfish.observe import encode
 from jokerfish.ppo import PPOConfig, ScoreMemory, Step, advantages, update
 from jokerfish.env import Episode
@@ -138,3 +139,40 @@ def test_practice_learns_scores_without_changing_the_strategy():
     assert (score - want).square().mean() < 0.1 * (old_score - want).square().mean()
     assert (old_logp.exp() * (old_logp - logp)).sum() < 0.05
     assert abs(value - old_value) < 0.2
+
+
+def test_a_model_from_before_the_common_layer_loads_and_plays_the_same():
+    torch.manual_seed(0)
+    old = Net(32, 1, 2)
+    weights = {k: v.clone() for k, v in old.state_dict().items() if not k.startswith("common.")}
+    earlier = [p for n, p in old.named_parameters() if not n.startswith("common.")]
+    assert [n for n, _ in old.named_parameters()][: len(earlier)] == [
+        n for n, _ in old.named_parameters() if not n.startswith("common.")]
+    old_opt = torch.optim.Adam(earlier, lr=1e-3)
+    obs, _ = observe(raw_state())
+    old(collate([obs], "cpu"))[1].sum().backward()
+    old_opt.step()
+    weights = {k: v.clone() for k, v in old.state_dict().items() if not k.startswith("common.")}
+    saved_opt = old_opt.state_dict()
+
+    new = Net(32, 1, 2)
+    load_weights(new, weights)
+    opt = torch.optim.Adam(new.parameters(), lr=1e-3)
+    load_optimiser(opt, saved_opt)
+    with torch.no_grad():
+        for a, b in zip(old(collate([obs], "cpu")), new(collate([obs], "cpu"))):
+            assert torch.allclose(a, b, atol=1e-6)
+    new(collate([obs], "cpu"))[1].sum().backward()
+    opt.step()  # the added parameters have no history, and that must be fine
+
+
+def test_trying_the_best_play():
+    obs, actions = observe(raw_state())
+    t = act(Net(32, 1, 2).eval(), obs, "cpu")
+    t.scores = np.where([a.targets == (2, 3) for a in actions], 500.0, 1.0)
+    t.scores[[a.verb for a in actions].index("discard")] = 9999.0  # only plays count
+    t.choice = 0
+    assert try_best_play(obs, t)
+    assert (actions[t.choice].verb, actions[t.choice].targets) == ("play", (2, 3))
+    assert np.isclose(t.logp, np.log(t.probs[t.choice]), atol=1e-5)
+    assert not try_best_play(obs, t)

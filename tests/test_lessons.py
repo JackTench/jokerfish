@@ -47,22 +47,24 @@ def table(**over):
 
 
 def test_lessons_are_whole_correctly_scored_decks():
-    made = make_lessons([(table(), 0.0)], 400, random.Random(0))
-    assert len(made) == 400
-    names = Counter()
-    for obs, chips in made:
+    made = make_lessons([(table(), 0.0)], 60, random.Random(0))
+    assert len(made) == 60
+    best = Counter()
+    for obs, chips, weights in made:
         t = Table(obs)
-        played = [int(i) for i in obs.targets[0] if i >= 0]
-        name, scoring = classify([t.cards[i] for i in played])
-        names[name] += 1
-        base, mult = LEVELS[name]
-        own = sum(CHIPS[RANKS[t.cards[played[i]][0]]] for i in scoring)
-        assert chips == (base + own) * mult
-        assert len(t.hand) == 8 and set(played) <= set(t.hand)
-        assert len(set(t.cards.values())) == 52  # nothing lost or duplicated
+        assert len(t.hand) == 8 and len(set(t.cards.values())) == 52  # nothing lost or doubled
         assert obs.numbers[t.hand, 0].tolist() == pytest.approx([i / 8 for i in range(8)])
-        assert obs.numbers.shape == table().numbers.shape and obs.words.dtype == np.int32
-    assert set(names) == set(HANDS)
+        assert obs.targets.shape == (218, 5) and len(chips) == len(weights) == 218
+        assert weights.sum() == pytest.approx(1)
+        names = []
+        for play, got in zip(obs.targets, chips):
+            held = [t.cards[int(i)] for i in play if i >= 0]
+            name, scoring = classify(held)
+            names.append(name)
+            base, mult = LEVELS[name]
+            assert got == (base + sum(CHIPS[RANKS[held[i][0]]] for i in scoring)) * mult
+        best.update(set(names))
+    assert set(best) == set(HANDS)
 
 
 def test_tables_with_jokers_or_bosses_are_not_used():

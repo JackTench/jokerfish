@@ -54,7 +54,8 @@ class GameLog:
     def _write(self, kind: str, **data) -> None:
         self._file.write(json.dumps({"kind": kind} | data) + "\n")
 
-    def decision(self, state, actions, obs, thought, sway: dict[int, float], reward: float) -> None:
+    def decision(self, state, actions, obs, thought, sway: dict[int, float], reward: float,
+                 trial: bool = False) -> None:
         self.n += 1
 
         def option(i: int) -> dict:
@@ -72,6 +73,7 @@ class GameLog:
             options=len(actions), alternatives=[option(j) for j in others[:ALTERNATIVES]],
             influences=[{"what": obs.names[e], "effect": round(v, 3)} for e, v in strongest],
             expected_future_reward=round(thought.value, 3), reward=round(reward, 4),
+            **({"trial": True} if trial else {}),
             **({"then": self.env.forced} if self.env.forced else {}),
         )
 
@@ -110,7 +112,8 @@ def show(path: Path) -> None:
                     print(f"   {zone}: {', '.join(saw[zone])}")
             chips = (f", expected {c['expected_chips']:,} chips, got {c['actual_chips']:,.0f}"
                      if "actual_chips" in c else "")
-            print(f"   => {c['action']}  ({c['chance']:.1%} of {d['options']} options{chips})")
+            print(f"   => {c['action']}  ({c['chance']:.1%} of {d['options']} options{chips})"
+                  + (" [trying its highest prediction]" if d.get("trial") else ""))
             for a in d["alternatives"][:3]:
                 print(f"      or {a['action']} ({a['chance']:.1%})")
             for word, sign in (("for", 1), ("against", -1)):

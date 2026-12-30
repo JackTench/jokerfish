@@ -10,6 +10,8 @@ from torch import nn
 from .actions import VERBS
 from .observe import FEATURES, VOCAB, Observation
 
+PLAY = VERBS.index("play")
+
 
 @dataclass
 class Batch:
@@ -78,6 +80,15 @@ class Net(nn.Module):
         for head in (self.policy, self.score, self.value[-1]):
             nn.init.normal_(head.weight, std=0.01)
             nn.init.zeros_(head.bias)
+        # What the selected cards have in common, taken from their words before anything
+        # else is mixed in. "All one suit" pays nothing until it is complete, so without
+        # this the network took very long to notice it. The last layer starts at zero, so
+        # adding it to a trained model changes nothing at first. Keep it last: see
+        # load_optimiser.
+        self.common = nn.Sequential(
+            nn.LayerNorm(dim), nn.Linear(dim, dim), nn.GELU(), nn.Linear(dim, dim))
+        nn.init.zeros_(self.common[-1].weight)
+        nn.init.zeros_(self.common[-1].bias)
 
     def forward(self, b: Batch, blank: torch.Tensor | None = None):
         """Returns (log-prob per action, predicted score per action, value per observation).
@@ -85,10 +96,12 @@ class Net(nn.Module):
         `blank` lists entities (counted across the batch) to hide from the network.
         """
         rows, width = b.mask.shape
-        flat = self.entity(self.words(b.words, b.offsets) + self.numbers(b.numbers))
+        words = self.words(b.words, b.offsets)
+        flat = self.entity(words + self.numbers(b.numbers))
         if blank is not None:
-            flat = flat.index_fill(0, blank, 0.0)
+            flat, words = flat.index_fill(0, blank, 0.0), words.index_fill(0, blank, 0.0)
         grid = flat.new_zeros(rows * width, flat.shape[-1]).index_copy(0, b.slot, flat)
+        said = words.new_zeros(rows * width, words.shape[-1]).index_copy(0, b.slot, words)
         seen = self.norm(self.encoder(
             grid.view(rows, width, -1), src_key_padding_mask=~b.mask)).reshape(rows * width, -1)
         table = seen.view(rows, width, -1)[:, 0]  # the global entity summarises the table
@@ -101,6 +114,8 @@ class Net(nn.Module):
         peak = picks.masked_fill(~chosen, -1e4).amax(1) * chosen.any(1)
         x = self.action(torch.cat(
             [table[b.owner], self.verb(b.verbs), seen[b.subjects], total, peak, agree], -1))
+        said = said[at] * chosen
+        x = x + self.common((said.sum(1).square() - said.square().sum(1)) / 2)
         score = self.score(x)
         # The policy sees what it expects to score, but cannot distort that estimate.
         logits = self.policy(torch.cat([x, score.detach()], -1)).squeeze(-1).float()
@@ -122,6 +137,20 @@ def segment_entropy(logp: torch.Tensor, owner: torch.Tensor, n: int) -> torch.Te
     return -logp.new_zeros(n).index_add(0, owner, logp.exp() * logp)
 
 
+def load_weights(net: Net, saved: dict) -> None:
+    """Load a checkpoint's weights, including from before `common` existed."""
+    missing, unexpected = net.load_state_dict(saved, strict=False)
+    if unexpected or any(not k.startswith("common.") for k in missing):
+        raise ValueError(f"Checkpoint does not fit this network: {missing} {unexpected}")
+
+
+def load_optimiser(opt: torch.optim.Optimizer, saved: dict) -> None:
+    """Restore an optimiser, leaving parameters added since (at the end) to start fresh."""
+    params = opt.state_dict()["param_groups"][0]["params"]
+    group = saved["param_groups"][0] | {"params": params}
+    opt.load_state_dict({"state": saved["state"], "param_groups": [group]})
+
+
 @dataclass
 class Thought:
     """A choice and everything that went into it."""
@@ -141,6 +170,24 @@ def act(net: Net, obs: Observation, device, greedy: bool = False) -> Thought:
     i = int(logp.argmax()) if greedy else int(torch.multinomial(probs, 1))
     chips = np.expm1(np.clip(score.cpu().numpy() * 5, 0, 700).astype(np.float64))
     return Thought(i, float(logp[i]), float(value), probs.numpy(), chips)
+
+
+def try_best_play(obs: Observation, thought: Thought) -> bool:
+    """Switch a choice to the play predicted to score most. False if nothing changed.
+
+    The policy can know a hand is worth a lot and still never pick it, so never find out
+    what happens when it does. The log-probability kept is the policy's own, not the
+    odds of this trial, so that a rarely picked play that goes well is reinforced in full.
+    """
+    plays = np.flatnonzero(obs.verbs == PLAY)
+    if not len(plays):
+        return False
+    best = int(plays[np.argmax(thought.scores[plays])])
+    if best == thought.choice:
+        return False
+    thought.choice = best
+    thought.logp = float(np.log(max(float(thought.probs[best]), 1e-8)))
+    return True
 
 
 @torch.no_grad()

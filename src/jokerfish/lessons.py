@@ -10,12 +10,15 @@ invented game states did not carry over to real ones.
 
 import random
 from collections import Counter, defaultdict
+from dataclasses import replace
+from itertools import combinations
 
 import numpy as np
 
-from .actions import VERBS
+from .actions import MAX_SELECT, VERBS
 from .observe import RANKS, TEXT_NUMBERS, Observation, word_id
 
+MAX_HAND = 9  # bigger hands have too many plays to list
 HANDS = ("High Card", "Pair", "Two Pair", "Three of a Kind", "Straight", "Flush",
          "Full House", "Four of a Kind", "Straight Flush")
 SHAPES = {"Pair": [2], "Two Pair": [2, 2], "Three of a Kind": [3], "Full House": [3, 2],
@@ -68,6 +71,8 @@ class Table:
         self.hand = [i for i, w in enumerate(self.words) if w[0] == _IN_HAND]
         self.cards = {}  # plain cards anywhere: entity -> (rank, suit)
         self.levels = {}  # hand name -> (chips, mult)
+        # each card's chips are the first number in its own description
+        self.chips = np.rint(np.expm1(obs.numbers[:, -TEXT_NUMBERS].astype(np.float64) * 5)).tolist()
         for i, w in enumerate(self.words):
             if w[0] in (_IN_HAND, _IN_DECK) and w[1] == _PLAIN:
                 if len(w) == PLAIN_WORDS + (w[0] == _IN_DECK):
@@ -82,9 +87,7 @@ class Table:
     def score(self, played: list[int]) -> float:
         name, scoring = classify([self.cards[i] for i in played])
         chips, mult = self.levels[name]
-        # each card's chips are the first number in its own description
-        own = np.expm1(self.obs.numbers[[played[i] for i in scoring], -TEXT_NUMBERS].astype(np.float64) * 5)
-        return (chips + round(float(own.sum()))) * mult
+        return (chips + sum(self.chips[played[i]] for i in scoring)) * mult
 
     def find(self, name: str, rng: random.Random) -> list[int] | None:
         """Random cards, from the hand or deck, that make exactly this poker hand."""
@@ -149,20 +152,45 @@ class Table:
             np.array([VERBS.index("play")], np.int16), np.zeros(1, np.int16), targets)
 
 
+def every_play(obs: Observation) -> tuple[Observation, np.ndarray, np.ndarray]:
+    """The same table with every possible play as an action, what each would score, and
+    how much each should count.
+
+    Half the weight is shared equally between plays and half equally between the kinds
+    of hand present. Otherwise a flush, often 1 play in 218, would hardly count.
+    """
+    table = Table(obs)
+    plays = [c for n in range(1, MAX_SELECT + 1) for c in combinations(table.hand, n)]
+    targets = np.full((len(plays), MAX_SELECT), -1, np.int16)
+    for i, play in enumerate(plays):
+        targets[i, : len(play)] = play
+    names = [classify([table.cards[i] for i in play])[0] for play in plays]
+    each = Counter(names)
+    weights = np.array([0.5 / len(plays) + 0.5 / len(each) / each[n] for n in names])
+    return (
+        replace(obs, verbs=np.full(len(plays), VERBS.index("play"), np.int16),
+                subjects=np.zeros(len(plays), np.int16), targets=targets),
+        np.array([table.score(list(play)) for play in plays]), weights)
+
+
 def make_lessons(plays: list[tuple[Observation, float]], count: int,
-                 rng: random.Random) -> list[tuple[Observation, float]]:
-    """Up to `count` (play, chips) pairs, spread evenly over the poker hands."""
+                 rng: random.Random) -> list[tuple[Observation, np.ndarray, np.ndarray]]:
+    """Up to `count` tables, each as described in `every_play`.
+
+    The hands dealt are spread evenly over the poker hands, so that rare ones are common
+    here. Scoring every play, not just the one dealt, matters: it shows the near misses
+    too, and without them the bot overrates junk.
+    """
     out = []
     for attempt in range(count * 6 if plays else 0):
         if len(out) >= count:
             break
         table = Table(rng.choice(plays)[0])
-        if not table.usable:
+        if not table.usable or len(table.hand) > MAX_HAND:
             continue
-        # several lessons per table, since taking one apart is the slow part
-        for name in rng.sample(HANDS, 3):
+        for name in rng.sample(HANDS, 3):  # taking a table apart is slow, so reuse it
             wanted = table.find(name, rng)
             obs = table.deal(wanted, rng) if wanted else None
             if obs is not None:
-                out.append((obs, table.score(wanted)))
+                out.append(every_play(obs))
     return out[:count]

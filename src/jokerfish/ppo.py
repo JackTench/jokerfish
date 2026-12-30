@@ -28,6 +28,7 @@ class Step:
     done: bool = False
     score: float = 0.0       # chips this action scored
     cut_short: bool = False  # the run was abandoned, not lost
+    trial: bool = False      # not the policy's own pick: it tried its highest prediction
 
 
 @dataclass
@@ -44,8 +45,9 @@ class PPOConfig:
     target_kl: float = 0.03
     grad_norm: float = 0.5
     replay_batches: int = 200  # 16 was too few to learn that a pair beats nothing
-    lessons: int = 1600          # fresh example poker hands made for each practice session
-    lesson_share: float = 0.25   # share of each practice batch that is lessons
+    lessons: int = 500           # fresh example tables made for each practice session
+    lesson_batch: int = 8        # tables per practice batch, each with every play scored
+    lesson_weight: float = 1.0
     anchor_batch: int = 8        # states per practice batch that hold the strategy still
     anchor_weight: float = 0.1
 
@@ -120,18 +122,23 @@ class ScoreMemory:
                 logp, _, value = net(collate([o], device))
                 kept.append((logp, value))
         plays = list(self.plays)
-        wanted = int(cfg.minibatch * cfg.lesson_share)
-        lessons = [(o, score_target(chips)) for o, chips in
-                   make_lessons(plays, cfg.lessons, random.Random())] if wanted else []
-        n_lessons = wanted if lessons else 0
+        lessons = make_lessons(plays, cfg.lessons, random.Random()) if cfg.lesson_batch else []
         losses, drifts = [], []
         for _ in range(cfg.replay_batches):
-            sample = [plays[i] for i in np.random.randint(len(plays), size=cfg.minibatch - n_lessons)]
-            if n_lessons:
-                sample += [lessons[i] for i in np.random.randint(len(lessons), size=n_lessons)]
+            sample = [plays[i] for i in np.random.randint(len(plays), size=cfg.minibatch)]
             _, guess, _ = net(collate([o for o, _ in sample], device))
             want = torch.tensor([t for _, t in sample], device=device)
             loss = F.smooth_l1_loss(guess, want)
+
+            if lessons:
+                taught = [lessons[i] for i in np.random.randint(len(lessons), size=cfg.lesson_batch)]
+                _, guess, _ = net(collate([o for o, _, _ in taught], device))
+                want = torch.as_tensor(np.log1p(np.concatenate([c for _, c, _ in taught])) / 5,
+                                       dtype=torch.float32, device=device)
+                share = torch.as_tensor(np.concatenate([w for _, _, w in taught]) / len(taught),
+                                        dtype=torch.float32, device=device)
+                loss = loss + cfg.lesson_weight * (
+                    F.smooth_l1_loss(guess, want, reduction="none") * share).sum()
 
             idx = np.random.randint(len(recent), size=cfg.anchor_batch)
             logp, _, value = net(collate([recent[i] for i in idx], device))
@@ -169,6 +176,7 @@ def update(net: Net, opt, steps: list[Step], last_value: float, cfg: PPOConfig, 
     chosen = np.array([s.action for s in steps])
     is_play = np.array([s.obs.verbs[s.action] == PLAY for s in steps])
     score = np.array([score_target(s.score) for s in steps], np.float32)
+    own_pick = np.array([not s.trial for s in steps])
     norm_adv = (adv - adv.mean()) / (adv.std() + 1e-8)
 
     def pick(x, idx):
@@ -197,7 +205,10 @@ def update(net: Net, opt, steps: list[Step], last_value: float, cfg: PPOConfig, 
             loss.backward()
             torch.nn.utils.clip_grad_norm_(net.parameters(), cfg.grad_norm)
             opt.step()
-            kl = (ratio - 1 - change).mean().item()
+            # Trials are often moves the policy thought unlikely, whose odds move a lot.
+            # They would end every update early if they counted towards this limit.
+            mine = pick(own_pick, idx).float()
+            kl = (((ratio - 1 - change) * mine).sum() / mine.sum().clamp(min=1)).item()
             logs.append((policy.item(), value_loss.item(), score_loss.item(), entropy.item(), kl))
             if kl > cfg.target_kl:
                 stop = True

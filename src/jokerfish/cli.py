@@ -56,6 +56,8 @@ def main() -> None:
     t.add_argument("--entropy", type=float, default=PPOConfig.entropy, help="how much to explore")
     t.add_argument("--practice", type=float, default=0.3, metavar="SHARE",
                    help="share of games started from a save point (default 0.3, 0 for none)")
+    t.add_argument("--trials", type=float, default=0.1, metavar="SHARE",
+                   help="share of turns that play whatever is predicted to score most (default 0.1)")
     t.add_argument("--reward-score", type=float, default=Rewards.score)
     t.add_argument("--reward-blind", type=float, default=Rewards.blind)
     t.add_argument("--reward-win", type=float, default=Rewards.win)
@@ -94,7 +96,7 @@ def main() -> None:
     if a.command == "train":
         cfg = PPOConfig(lr=a.lr, entropy=a.entropy)
         return Trainer(a.run, env, cfg, device, a.rollout,
-                       not a.no_game_logs, a.practice).train(a.minutes)
+                       not a.no_game_logs, a.practice, a.trials).train(a.minutes)
     net = None if a.command == "eval" and a.random else load_net(a.run / a.checkpoint, device)[0]
     if a.command == "watch":
         _summary(evaluate(env, net, device, a.games, verbose=True, log_to=a.run))

@@ -15,7 +15,7 @@ from .actions import VERBS, TargetRules
 from .client import Client
 from .env import BalatroEnv, Episode, Rewards, random_seed
 from .gamelog import GameLog, describe
-from .model import Net, act, influences
+from .model import Net, act, influences, load_optimiser, load_weights, try_best_play
 from .observe import encode
 from .ppo import PPOConfig, ScoreMemory, Step, update
 from .savepoints import SavePoints
@@ -44,18 +44,19 @@ def episode_record(e: Episode) -> dict:
 def load_net(path: Path, device: str) -> tuple[Net, dict]:
     saved = torch.load(path, map_location=device, weights_only=True)
     net = Net(**saved["config"]).to(device)
-    net.load_state_dict(saved["net"])
+    load_weights(net, saved["net"])
     return net.eval(), saved
 
 
 class Trainer:
     def __init__(self, run: Path, env: BalatroEnv, cfg: PPOConfig, device: str, rollout: int = 512,
-                 log_games: bool = True, practice: float = 0.3):
+                 log_games: bool = True, practice: float = 0.3, trials: float = 0.1):
         self.run, self.env, self.cfg, self.device, self.rollout = run, env, cfg, device, rollout
         self.rng = random.Random()
         self.log_games, self.game = log_games, None
         self.evals = {random_seed(r) for r in [random.Random(EVAL_RNG)] for _ in range(1000)}
         self.recent: deque[Episode] = deque(maxlen=100)
+        self.trials = trials
         self.practice, self.points = practice, SavePoints(run / "savepoints")
         self.recent_practice: deque[Episode] = deque(maxlen=100)
         self.memory = ScoreMemory()
@@ -76,9 +77,9 @@ class Trainer:
         self.opt = torch.optim.Adam(self.net.parameters(), lr=cfg.lr, eps=1e-5)
         self.practice_opt = torch.optim.Adam(self.net.parameters(), lr=cfg.lr, eps=1e-5)
         if saved:
-            self.opt.load_state_dict(saved["opt"])
+            load_optimiser(self.opt, saved["opt"])
             if "practice_opt" in saved:  # absent from older checkpoints
-                self.practice_opt.load_state_dict(saved["practice_opt"])
+                load_optimiser(self.practice_opt, saved["practice_opt"])
 
     def save(self, name: str) -> None:
         state = {"net": self.net.state_dict(), "config": self.net.config,
@@ -111,11 +112,12 @@ class Trainer:
         while len(steps) < self.rollout:
             obs = encode(self.env.state, self.env.actions)
             t, state, actions = act(self.net, obs, self.device), self.env.state, self.env.actions
-            step = Step(obs, t.choice, t.logp, t.value)
+            trial = self.rng.random() < self.trials and try_best_play(obs, t)
+            step = Step(obs, t.choice, t.logp, t.value, trial=trial)
             sway = influences(self.net, obs, t.choice, self.device) if self.game else {}
             step.reward, step.done = self.env.step(actions[t.choice])
             if self.game:
-                self.game.decision(state, actions, obs, t, sway, step.reward)
+                self.game.decision(state, actions, obs, t, sway, step.reward, trial)
             step.score = self.env.last_score
             step.cut_short = bool(self.env.episode.aborted)
             steps.append(step)
