@@ -81,15 +81,23 @@ client.call -> state.visible_state -> actions.legal_actions -> observe.encode ->
   (KL about 0.8 after 8 rounds, against about 0.005 with the anchor).
 - The pairwise "agree" term in `model.py` matters: without it the network was much slower to
   notice matching cards (R² 0.51 against 0.96 at the same step).
-- **Straights and flushes** were never found by play alone (0.1% and 0.02% of hands), since four of a
-  suit scores nothing extra and 20,000 remembered plays held only about 35. `lessons.py` now makes
-  1,600 example hands per practice session. Its scoring matched the game on all 7,634 checkable
-  real plays. On a copy, after 7 rounds and in joker-free states, a held flush was rated above a
-  pair 64% of the time (from 0%). Whether it then *plays* them is not yet known.
+- **Straights and flushes** were never found by play alone (0.1% and 0.02% of hands). `lessons.py`
+  makes 500 example tables per practice session, each with *every* play scored. Its scoring matched
+  the game on all 7,634 checkable real plays. Three parts are needed (tested offline on a copy, on
+  joker-free hands, with only plays on offer):
+  - *Knowing*: scoring every play, plus `Net.common`, which compares the selected cards' words.
+    Without it the network was very slow to notice five cards of one suit.
+  - *Doing*: `--trials` (10% of training turns) plays the highest prediction. Without it, knowing
+    changed nothing: held straights played 1.7% of the time, against 24% with it (16 updates) and
+    84% after 48 (another seed).
+  - **Unsolved:** held flushes are still played about 1% of the time, though the top prediction is
+    the flush 86% of the time. Average chips did not clearly improve. Effect on `blinds` unknown.
   - Tried and dropped: replaying surprising plays more; the game's own hand guide (one example per
-    hand, so it memorised it); near-miss lessons (flush preferred less often, little gain).
-  - Known cost: it overrates high-card hands somewhat, and overall prediction error rises from
-    0.047 to about 0.06. Flushes are still undervalued, more so with jokers.
+    hand, so it memorised it); lessons with only one play scored (overrated junk).
+- Checkpoints saved since `Net.common` was added do not load in older code. Older ones load in new
+  code (`load_weights`, `load_optimiser`). New parameters must go last in `Net`.
+- The graphics card has 8 GB and training uses about 3. Run one GPU test at a time, capped with
+  `torch.cuda.set_per_process_memory_fraction(0.25)`.
 - Hand-made states from `tests/helpers.py` differ from real ones, and lessons in them barely carry
   over: 3,000 varied hands did nothing until placed in real states. Use observations from
   `memory.npz`, for training and for judging predictions.

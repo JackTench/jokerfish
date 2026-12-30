@@ -41,6 +41,9 @@ but are left out of `blinds`, `wins`, `best.pt` and `stats`, which only cover fu
 In the training output, `practice +1.50` means practice games beat 1.5 more blinds on
 average from where they started. Change the share with `jokerfish train --practice 0.5`.
 
+On 1 in 10 training turns it plays whatever it predicts will score most, instead of its usual
+choice, so that it finds out what happens. Change that with `jokerfish train --trials 0.05`.
+
 ## Game logs
 
 Every game gets its own file, `runs/<name>/games/<date>/<time>-<seed>.jsonl`, with one
