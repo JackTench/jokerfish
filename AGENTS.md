@@ -87,14 +87,19 @@ client.call -> state.visible_state -> actions.legal_actions -> observe.encode ->
   joker-free hands, with only plays on offer):
   - *Knowing*: scoring every play, plus `Net.common`, which compares the selected cards' words.
     Without it the network was very slow to notice five cards of one suit.
-  - *Doing*: `--trials` (10% of training turns) plays the highest prediction. Without it, knowing
-    changed nothing: held straights played 1.7% of the time, against 24% with it (16 updates) and
-    84% after 48 (another seed).
-  - **Unsolved:** held flushes are still played about 1% of the time, though the top prediction is
-    the flush 86% of the time. Average chips did not clearly improve. Effect on `blinds` unknown.
+  - *Doing*: `--trials` (10% of training turns) plays the highest prediction, and `TrialMemory`
+    practises those trials many times. Trials alone changed nothing in 29 real updates: they went
+    well, but the policy's odds of a held flush were about 1 in 100,000 and each was seen only once.
+    `Net.trust` lets the policy lean on its own predictions; it mostly helps it pick the right hand.
+  - Offline, joker-free, with discards on offer, 24 updates: held straights played 57-62% of the
+    time and flushes 13% (two seeds), against 0% and 0% without `TrialMemory` and `trust`. Memory
+    without `trust`: 57% and 1% (one seed). Only 36 straights and 27 flushes. **Flushes are still
+    weak, and none of this is proven in real games.**
+  - An offline test must offer discards (without them trials alone looked like 84%) and must run
+    `ScoreMemory.train` (without it predictions decay and every idea looks useless).
   - Tried and dropped: replaying surprising plays more; the game's own hand guide (one example per
     hand, so it memorised it); lessons with only one play scored (overrated junk).
-- Checkpoints saved since `Net.common` was added do not load in older code. Older ones load in new
+- Checkpoints saved since `Net.common` or `Net.trust` was added do not load in older code. Older ones load in new
   code (`load_weights`, `load_optimiser`). New parameters must go last in `Net`.
 - The graphics card has 8 GB and training uses about 3. Run one GPU test at a time, capped with
   `torch.cuda.set_per_process_memory_fraction(0.25)`.

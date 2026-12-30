@@ -42,7 +42,8 @@ In the training output, `practice +1.50` means practice games beat 1.5 more blin
 average from where they started. Change the share with `jokerfish train --practice 0.5`.
 
 On 1 in 10 training turns it plays whatever it predicts will score most, instead of its usual
-choice, so that it finds out what happens. Change that with `jokerfish train --trials 0.05`.
+choice, so that it finds out what happens. It remembers these and practises them, making the ones
+that went well more likely. Change that with `jokerfish train --trials 0.05`.
 
 ## Game logs
 

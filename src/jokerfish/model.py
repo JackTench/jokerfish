@@ -11,6 +11,8 @@ from .actions import VERBS
 from .observe import FEATURES, VOCAB, Observation
 
 PLAY = VERBS.index("play")
+TYPICAL_SCORE = 1.0  # about 150 chips, as score_target measures them
+TRUST_SCALE = 20  # score gaps are small numbers, so this lets the trust be one too
 
 
 @dataclass
@@ -89,6 +91,12 @@ class Net(nn.Module):
             nn.LayerNorm(dim), nn.Linear(dim, dim), nn.GELU(), nn.Linear(dim, dim))
         nn.init.zeros_(self.common[-1].weight)
         nn.init.zeros_(self.common[-1].bias)
+        # How far to trust the score predictions when choosing between plays, given the
+        # situation. It learns this from every hand, so it carries over to rare ones.
+        # Also starts at zero, and also has to stay after everything older.
+        self.trust = nn.Linear(dim, 1)
+        nn.init.zeros_(self.trust.weight)
+        nn.init.zeros_(self.trust.bias)
 
     def forward(self, b: Batch, blank: torch.Tensor | None = None):
         """Returns (log-prob per action, predicted score per action, value per observation).
@@ -119,6 +127,10 @@ class Net(nn.Module):
         score = self.score(x)
         # The policy sees what it expects to score, but cannot distort that estimate.
         logits = self.policy(torch.cat([x, score.detach()], -1)).squeeze(-1).float()
+        # The same estimate again, as a direct push: between plays, and for or against
+        # playing at all, since moves that are not plays get none.
+        push = torch.where(b.verbs == PLAY, score.detach().squeeze(-1).float() - TYPICAL_SCORE, 0.0)
+        logits = logits + TRUST_SCALE * self.trust(table).squeeze(-1).float()[b.owner] * push
         return (
             segment_log_softmax(logits, b.owner, rows),
             score.squeeze(-1).float(),
@@ -138,9 +150,9 @@ def segment_entropy(logp: torch.Tensor, owner: torch.Tensor, n: int) -> torch.Te
 
 
 def load_weights(net: Net, saved: dict) -> None:
-    """Load a checkpoint's weights, including from before `common` existed."""
+    """Load a checkpoint's weights, including from before `common` or `trust` existed."""
     missing, unexpected = net.load_state_dict(saved, strict=False)
-    if unexpected or any(not k.startswith("common.") for k in missing):
+    if unexpected or any(not k.startswith(("common.", "trust.")) for k in missing):
         raise ValueError(f"Checkpoint does not fit this network: {missing} {unexpected}")
 
 

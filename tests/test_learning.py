@@ -2,6 +2,7 @@ import random
 import types
 
 import numpy as np
+import pytest
 import torch
 
 from helpers import area, raw_card, raw_state
@@ -9,7 +10,7 @@ from jokerfish.actions import TargetRules, legal_actions
 from jokerfish.model import (
     Net, act, collate, load_optimiser, load_weights, segment_log_softmax, try_best_play)
 from jokerfish.observe import encode
-from jokerfish.ppo import PPOConfig, ScoreMemory, Step, advantages, update
+from jokerfish.ppo import ARRAYS, PPOConfig, ScoreMemory, Step, TrialMemory, advantages, update
 from jokerfish.env import Episode
 from jokerfish.state import visible_state
 from jokerfish.train import Trainer
@@ -100,7 +101,7 @@ def test_play_memory_survives_a_restart(tmp_path):
     assert len(after.plays) == 2
     for (a, x), (b, y) in zip(before.plays, after.plays):
         assert x == y
-        for k in ScoreMemory.ARRAYS:
+        for k in ARRAYS:
             assert np.array_equal(getattr(a, k), getattr(b, k)) and getattr(a, k).dtype == getattr(b, k).dtype
 
 
@@ -144,15 +145,15 @@ def test_practice_learns_scores_without_changing_the_strategy():
 def test_a_model_from_before_the_common_layer_loads_and_plays_the_same():
     torch.manual_seed(0)
     old = Net(32, 1, 2)
-    weights = {k: v.clone() for k, v in old.state_dict().items() if not k.startswith("common.")}
-    earlier = [p for n, p in old.named_parameters() if not n.startswith("common.")]
+    weights = {k: v.clone() for k, v in old.state_dict().items() if not k.startswith(("common.", "trust."))}
+    earlier = [p for n, p in old.named_parameters() if not n.startswith(("common.", "trust."))]
     assert [n for n, _ in old.named_parameters()][: len(earlier)] == [
-        n for n, _ in old.named_parameters() if not n.startswith("common.")]
+        n for n, _ in old.named_parameters() if not n.startswith(("common.", "trust."))]
     old_opt = torch.optim.Adam(earlier, lr=1e-3)
     obs, _ = observe(raw_state())
     old(collate([obs], "cpu"))[1].sum().backward()
     old_opt.step()
-    weights = {k: v.clone() for k, v in old.state_dict().items() if not k.startswith("common.")}
+    weights = {k: v.clone() for k, v in old.state_dict().items() if not k.startswith(("common.", "trust."))}
     saved_opt = old_opt.state_dict()
 
     new = Net(32, 1, 2)
@@ -176,3 +177,41 @@ def test_trying_the_best_play():
     assert (actions[t.choice].verb, actions[t.choice].targets) == ("play", (2, 3))
     assert np.isclose(t.logp, np.log(t.probs[t.choice]), atol=1e-5)
     assert not try_best_play(obs, t)
+
+
+def test_trial_memory_survives_a_restart(tmp_path):
+    first, _ = observe(raw_state())
+    second, _ = observe(raw_state(hand=area([raw_card("S_2"), raw_card("S_3")])))
+    steps = [Step(first, 7, -9, 1.0, 0.5, trial=True), Step(first, 3, -1, 1.0),
+             Step(second, 1, -9, 0.5, 2.0, True, trial=True),
+             Step(second, 1, -9, 0.5, 2.0, True, cut_short=True, trial=True)]
+    before, after = TrialMemory(), TrialMemory()
+    before.add(steps, 0.0, PPOConfig())
+    assert [t[1] for t in before.trials] == [7, 1]
+    assert before.trials[1][2] == pytest.approx(2.0)  # what it led to
+    path = tmp_path / "trials.npz"
+    assert not after.load(path)
+    before.save(path)
+    assert after.load(path)
+    for a, b in zip(before.trials, after.trials, strict=True):
+        assert a[1:] == pytest.approx(b[1:])
+        assert all(np.array_equal(getattr(a[0], k), getattr(b[0], k)) for k in ARRAYS)
+
+
+def test_remembered_trials_change_the_odds_the_right_way():
+    torch.manual_seed(0), np.random.seed(0)
+    obs, _ = observe(raw_state())
+    other, _ = observe(raw_state("SHOP"))
+    net, memory = Net(32, 1, 2), TrialMemory()
+    memory.trials.extend([(obs, 7, 3.0, 0.0), (obs, 8, -3.0, 0.0)] * 20)
+
+    def look(o):
+        with torch.no_grad():
+            return net(collate([o], "cpu"))[0]
+
+    before, still = look(obs), look(other)
+    opt = torch.optim.Adam(net.parameters(), lr=1e-3)
+    memory.train(net, opt, [other], PPOConfig(), "cpu")
+    after = look(obs)
+    assert after[7] > before[7] + 1 and after[8] < before[8]
+    assert (still.exp() * (still - look(other))).sum() < 0.05

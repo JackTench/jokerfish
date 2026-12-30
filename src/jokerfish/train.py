@@ -17,7 +17,7 @@ from .env import BalatroEnv, Episode, Rewards, random_seed
 from .gamelog import GameLog, describe
 from .model import Net, act, influences, load_optimiser, load_weights, try_best_play
 from .observe import encode
-from .ppo import PPOConfig, ScoreMemory, Step, update
+from .ppo import PPOConfig, ScoreMemory, Step, TrialMemory, update
 from .savepoints import SavePoints
 
 MEMORY_EVERY = 10  # updates between saves of the play memory; it is also saved on exit
@@ -59,7 +59,7 @@ class Trainer:
         self.trials = trials
         self.practice, self.points = practice, SavePoints(run / "savepoints")
         self.recent_practice: deque[Episode] = deque(maxlen=100)
-        self.memory = ScoreMemory()
+        self.memory, self.trial_memory = ScoreMemory(), TrialMemory()
         self.unlearned: list[Step] = []  # played since the last update
         self.updates = self.decisions = self.episodes = self.wins = 0
         self.best = -1.0
@@ -70,20 +70,25 @@ class Trainer:
             for k in ("updates", "decisions", "episodes", "wins", "best"):
                 setattr(self, k, saved[k])
             self.memory.load(run / "memory.npz")
+            self.trial_memory.load(run / "trials.npz")
             print(f"Resuming {run} at {self.decisions:,} decisions, {self.episodes:,} runs, "
                   f"{len(self.memory.plays):,} remembered plays")
         else:
             self.net, saved = Net().to(device).eval(), None
         self.opt = torch.optim.Adam(self.net.parameters(), lr=cfg.lr, eps=1e-5)
         self.practice_opt = torch.optim.Adam(self.net.parameters(), lr=cfg.lr, eps=1e-5)
+        self.trial_opt = torch.optim.Adam(self.net.parameters(), lr=cfg.lr, eps=1e-5)
         if saved:
+            if "trial_opt" in saved:
+                load_optimiser(self.trial_opt, saved["trial_opt"])
             load_optimiser(self.opt, saved["opt"])
             if "practice_opt" in saved:  # absent from older checkpoints
                 load_optimiser(self.practice_opt, saved["practice_opt"])
 
     def save(self, name: str) -> None:
         state = {"net": self.net.state_dict(), "config": self.net.config,
-                 "opt": self.opt.state_dict(), "practice_opt": self.practice_opt.state_dict()}
+                 "opt": self.opt.state_dict(), "practice_opt": self.practice_opt.state_dict(),
+                 "trial_opt": self.trial_opt.state_dict()}
         state |= {k: getattr(self, k) for k in ("updates", "decisions", "episodes", "wins", "best")}
         tmp = self.run / f".{name}.tmp"
         torch.save(state, tmp)
@@ -160,9 +165,14 @@ class Trainer:
                 t = time.time()
                 stats = update(self.net, self.opt, steps, last_value, self.cfg, self.device)
                 self.memory.add(steps)
+                self.trial_memory.add(steps, last_value, self.cfg)
                 self.unlearned = []
                 stats |= self.memory.train(
                     self.net, self.practice_opt, [s.obs for s in steps], self.cfg, self.device)
+                own = [s.obs for s in steps if not s.trial]
+                stats |= self.trial_memory.train(
+                    self.net, self.trial_opt, random.sample(own, min(200, len(own))),
+                    self.cfg, self.device)
                 self.updates += 1
                 self.decisions += len(steps)
                 self.report(steps, stats, play_time, time.time() - t)
@@ -171,7 +181,7 @@ class Trainer:
         finally:
             self.save("latest.pt")
             self.memory.add(self.unlearned)  # too few to update on, but the scores are still facts
-            self.memory.save(self.run / "memory.npz")
+            self.save_memories()
             print(f"Saved {self.run / 'latest.pt'}")
 
     def report(self, steps: list[Step], stats: dict, play_time: float, learn_time: float) -> None:
@@ -196,7 +206,11 @@ class Trainer:
             self.save("best.pt")
         self.save("latest.pt")
         if self.updates % MEMORY_EVERY == 0:
-            self.memory.save(self.run / "memory.npz")
+            self.save_memories()
+
+    def save_memories(self) -> None:
+        self.memory.save(self.run / "memory.npz")
+        self.trial_memory.save(self.run / "trials.npz")
 
 
 def evaluate(env: BalatroEnv, net: Net | None, device: str, runs: int, greedy: bool = True,
