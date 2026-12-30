@@ -22,6 +22,14 @@ def test_face_down_card_is_anonymous_and_counted_as_unseen():
     assert "H_A" in [c["key"] for c in s["cards"]["cards"]]
 
 
+def test_face_down_card_cannot_be_told_from_the_deck():
+    # the game reports every card in the deck as hidden
+    deck = area([raw_card("S_7", hidden=True), raw_card("H_3", hidden=True)])
+    s = visible_state(raw_state(hand=area([raw_card("H_A", hidden=True)]), cards=deck))
+    assert [c["key"] for c in s["cards"]["cards"]] == ["H_3", "H_A", "S_7"]
+    assert {c["hidden"] for c in s["cards"]["cards"]} == {True}
+
+
 def test_numbers_stay_finite():
     assert number("nan") == 0 and number(None) == 0
     assert number(float("inf")) == 1e300

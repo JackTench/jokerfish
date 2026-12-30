@@ -70,9 +70,12 @@ def visible_state(raw: dict) -> dict:
             "select": int(number(area.get("highlighted_limit"))),
         }
 
-    # Face-down cards could be anything not yet seen, so count them with the deck.
+    # Face-down cards could be anything not yet seen, so count them with the deck. They
+    # must look exactly like deck cards, which the game also reports as hidden.
     unseen = [c for a in ("hand", "jokers") for c in s[a]["cards"] if c["hidden"]]
-    s["cards"]["cards"] += [dict(c, hidden=False) for c in unseen if c["rank"]]
+    s["cards"]["cards"] += [dict(c) for c in unseen if c["rank"]]
+    for c in s["cards"]["cards"]:
+        c["hidden"] = True
     s["cards"]["cards"].sort(key=lambda c: (c["key"], c["effect"], repr(c["modifier"])))
     for a in ("hand", "jokers"):
         s[a]["cards"] = [dict(HIDDEN_CARD) if c["hidden"] else c for c in s[a]["cards"]]
