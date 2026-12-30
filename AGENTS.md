@@ -67,6 +67,8 @@ client.call -> state.visible_state -> actions.legal_actions -> observe.encode ->
   timeout, then re-reads the state.
 - `pack` does not check that a card is usable, and forcing one (Hex with no jokers) can crash
   or hang the game. `actions._usable` copies the game's own rule; keep it in step.
+- Every card in the draw pile is reported as `hidden`. Face-down hand cards are listed with the
+  pile and must look the same, or the bot can tell what they are.
 - Lua sends an empty table as `[]`, so fields that are normally objects can be lists.
 - Consumable target counts are read from card text, then corrected from error messages
   (`actions.TargetRules`), not listed in a table.
@@ -78,13 +80,17 @@ client.call -> state.visible_state -> actions.legal_actions -> observe.encode ->
 - The pairwise "agree" term in `model.py` matters: without it the network was much slower to
   notice matching cards (R² 0.51 against 0.96 at the same step).
 - **It does not know straights or flushes exist** (30 December 2026): it plays a straight in about
-  0.1% of hands and a flush in 0.02%, though it often holds one. Replaying surprising plays more
-  often did not help: 20,000 remembered plays held only about 35 of them. Adding 50 correctly
-  scored examples of each to a copy raised what it thinks a held straight is worth from 72 to
-  over 200 chips; flushes were slower (24 to 45, or 109 with 200 examples). It lacks examples,
-  not attention.
-- Hand-made states from `tests/helpers.py` differ from real ones. Judge predictions on real
-  held-out plays from `memory.npz`.
+  0.1% of hands and a flush in 0.02%, though it often holds one. 20,000 remembered plays held
+  only about 35. Tried on copies, 5 rounds of practice each; the figures are what it thinks a
+  held flush / straight is worth, starting from 24 / 72 (true value about 300):
+  - Replaying surprising plays more often: 26 / 76. No use.
+  - The game's hand guide (one example per hand, in the API's `hands`), suits swapped at random:
+    33 / 96. It memorises the example.
+  - 3,000 varied, correctly scored straights and flushes: 87 / 269. Works, at a small cost to
+    other predictions, but means generating hands from poker's rules, so the user must agree.
+- Hand-made states from `tests/helpers.py` differ from real ones, and lessons in them barely carry
+  over: the varied hands above did nothing until placed in real states. Use observations from
+  `memory.npz`, for training and for judging predictions.
 - A 5-card play contains a pair or better about 50% of the time by chance. Compare against
   chance before claiming the bot has learned something.
 
